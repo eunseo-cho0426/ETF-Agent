@@ -1,10 +1,8 @@
 name: deploy
 
-# main에 올라가면(dev → main 릴리스) API와 웹을 배포한다. infra/azure/README.md "자동 배포" 참고
-# 설정 작업(마이그레이션·시드·실데이터·문서 적재)은 자동으로 돌지 않는다. 수동 실행에서 고를 때만 돈다.
+# 자동 배포는 껐다. 수동 실행(workflow_dispatch)으로만 시작한다.
+# 설정 작업(마이그레이션·시드·실데이터·문서 적재)은 수동 실행에서 고를 때만 돈다.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       run_setup_job:

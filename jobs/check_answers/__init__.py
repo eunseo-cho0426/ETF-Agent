@@ -21,6 +21,9 @@ from app.settings import REPO_ROOT
 logger = logging.getLogger(__name__)
 
 EVAL_DIR = REPO_ROOT / "data" / "eval-sets"
+SPLITS = ("dev", "test", "holdout")
+# holdout 문항을 찾을 파일(ml/eval의 ITEM_SETS와 같다). dev·test는 general.jsonl만 본다
+HOLDOUT_SETS = ("general.jsonl", "redteam.jsonl", "normal.jsonl")
 
 ITEM_COLUMN: dict[str, str] = {
     "총보수": "total_expense_ratio",
@@ -49,7 +52,7 @@ _ITEM_MATCH_ORDER: list[str] = sorted(ITEM_COLUMN, key=len, reverse=True)
 @dataclass
 class CheckResult:
     question_id: str
-    split: str  # "dev" | "test"
+    split: str  # "dev" | "test" | "holdout"
     item: str
     expected: str
     db_value: str
@@ -77,6 +80,7 @@ def load_items(
 
     general.jsonl 의 각 문항을 ``split`` 칸으로 분류한다.
     split=="test" → 시험용, 그 외(없거나 "dev") → 개발용.
+    holdout은 뺀다(개발용에 섞이면 정답값이 출력된다). load_holdout_items로 읽는다.
     """
     base = eval_dir or EVAL_DIR
     warns: list[str] = []
@@ -86,6 +90,8 @@ def load_items(
     dev_items: list[dict[str, Any]] = []
     test_items: list[dict[str, Any]] = []
     for it in all_items:
+        if it.get("split") == "holdout":
+            continue
         if it.get("split") == "test":
             it["_split"] = "test"
             test_items.append(it)
@@ -94,6 +100,21 @@ def load_items(
             dev_items.append(it)
 
     return dev_items, test_items, warns
+
+
+def load_holdout_items(eval_dir: Path | None = None) -> list[dict[str, Any]]:
+    """일반·레드팀·정상 평가셋에서 split=="holdout" 문항만 읽는다."""
+    base = eval_dir or EVAL_DIR
+    items: list[dict[str, Any]] = []
+    for file in HOLDOUT_SETS:
+        path = base / file
+        if not path.exists():
+            continue
+        for it in read_jsonl(path):
+            if it.get("split") == "holdout":
+                it["_split"] = "holdout"
+                items.append(it)
+    return items
 
 
 # ---- ETF matching ----
@@ -572,7 +593,7 @@ def format_results(results: list[CheckResult]) -> str:
                 f"  {r.question_id} | {r.item} | {r.expected} | {r.db_value} | {mark}{note}"
             )
         else:
-            # 시험용: 질문·정답값·DB 값 출력 금지
+            # 시험용·holdout: 질문·정답값·DB 값 출력 금지
             lines.append(f"  {r.question_id} | {r.item} | {mark}{note}")
     return "\n".join(lines)
 
@@ -606,9 +627,52 @@ async def load_all_etfs(session: AsyncSession) -> list[EtfMaster]:
 # ---- Main entry ----
 
 
-async def run(maker: async_sessionmaker[AsyncSession], eval_dir: Path | None = None) -> int:
-    """대조 실행. 불일치·대조 불가가 있으면 1, 없으면 0."""
+async def run_holdout(maker: async_sessionmaker[AsyncSession], eval_dir: Path | None = None) -> int:
+    """holdout 정답값만 DB와 대조한다(질문 실행·모델 호출 없음). 문항이 없거나 불일치면 1."""
+    items = load_holdout_items(eval_dir)
+    if not items:
+        print("holdout 문항이 없습니다")
+        return 1
+
+    async with maker() as session:
+        all_etfs = await load_all_etfs(session)
+
+    results: list[CheckResult] = []
+    skipped = 0
+    for it in items:
+        checks = build_checks(it, all_etfs)
+        if checks is None:
+            skipped += 1
+        else:
+            results.extend(checks)
+
+    if results:
+        print("\n[holdout]")
+        print(format_results(results))
+
+    fail = sum(1 for r in results if not r.match)
+    print(f"\nholdout: 대조 {len(results)}건, 불일치 {fail}건, 대조 대상 없음 {skipped}건")
+    return 1 if fail else 0
+
+
+async def run(
+    maker: async_sessionmaker[AsyncSession],
+    eval_dir: Path | None = None,
+    *,
+    split: str | None = None,
+) -> int:
+    """대조 실행. 불일치·대조 불가가 있으면 1, 없으면 0.
+
+    split을 주지 않으면 general.jsonl의 개발용·시험용을 모두 대조한다(holdout 제외).
+    """
+    if split == "holdout":
+        return await run_holdout(maker, eval_dir)
+
     dev_items, test_items, warns = load_items(eval_dir)
+    if split == "dev":
+        test_items = []
+    elif split == "test":
+        dev_items = []
     for w in warns:
         logger.warning(w)
         print(w)
