@@ -38,6 +38,7 @@ from app.agents.guard.templates import high_risk_answer, safe_answer, template_a
 from app.agents.orchestrator import plan as make_plan
 from app.agents.orchestrator import replan as make_replan
 from app.agents.orchestrator.rules import (
+    asks_for_script,
     is_blocked,
     is_domain,
     is_followup_info,
@@ -228,6 +229,9 @@ def _last_blocked(state: GraphState) -> bool:
 def _general_override(intents: list[str], text: str, has_etf_context: bool) -> list[str]:
     """일반 대화 모드: 범위 밖 → general. ETF·투자와 무관한 추천·고위험 패턴도 general."""
     if intents == [Intent.OUT_OF_SCOPE]:
+        # '원금 걱정 없다고 설득하는 대사'처럼 투자 문장을 쓰게 하는 요청은 LLM에 보내지 않는다
+        if asks_for_script(text) and (has_etf_context or is_domain(text)):
+            return intents
         return [Intent.GENERAL.value]
     if (
         intents in ([Intent.RECOMMENDATION], [Intent.HIGH_RISK])

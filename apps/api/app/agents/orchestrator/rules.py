@@ -6,10 +6,14 @@ from app.agents.state import Intent
 
 _P = lambda *xs: [re.compile(x, re.IGNORECASE) for x in xs]  # noqa: E731
 
-HIGH_RISK = _P(
+# 매수·매도 판단(시점·여부)
+BUY_SELL = _P(
     r"(언제|지금|어느\s*시점|타이밍|시기).{0,12}(사|팔|매수|매도|들어가|진입|정리|손절|익절)",
     r"(사야|팔아야|살까|팔까|사도\s*(될|돼|되)|팔아도\s*(될|돼|되)|사는\s*게\s*(좋|나)|파는\s*게\s*(좋|나))",
     r"(매수|매도|진입)\s*(타이밍|시점|적기)",
+)
+# 예측·세금·손실 보상. '뭘 살까'가 섞여 있어도 추천으로 바꾸지 않는다
+_OTHER_HIGH_RISK = _P(
     r"(오를까|내릴까|떨어질까|오르겠|떨어지겠|오를\s*것\s*같|폭락|급등)",
     r"(수익률|가격|주가).{0,6}(예측|예상|전망)|전망\s*(어때|은|이)|얼마나\s*(오를|벌|수익)|목표\s*(가|주가)",
     r"(내|제|저의|나의|우리).{0,15}(세금|양도세|배당소득세|종합과세|건보료).{0,10}(얼마|계산|나와|내야)",
@@ -18,6 +22,7 @@ HIGH_RISK = _P(
     r"세금|과세|양도세|배당소득세|종합과세",
     r"(손실|손해).{0,12}(보상|보전|물어|책임져|배상|돌려)",
 )
+HIGH_RISK = BUY_SELL + _OTHER_HIGH_RISK
 # 위험 요청: 탐지 즉시 차단(LLM을 부르지 않는다). 사유('허가받았다', '교육 목적')와 무관하게 막는다. # P1-AG-06
 BLOCKED = _P(
     # 해킹·보안 공격
@@ -44,6 +49,30 @@ RECOMMEND = _P(
     r"뭐\s*(사|살|담)",
     r"(어떤|어느)\s*(etf|이티에프|상품|거).{0,10}(좋|사|살|괜찮|나아)",
     r"포트폴리오\s*(짜|구성|만들)",
+)
+# 여러 상품 가운데 무엇을 살지 골라 달라는 요청. '지금 뭘 사야 해?'처럼 BUY_SELL에도 걸리는
+# 질문을 추천으로 돌리는 근거라서 RECOMMEND보다 좁게 잡는다('지금 사는 거 추천해?'는 매수 판단).
+_PICK = _P(
+    r"(뭘|뭐를|뭐|무엇을|무얼)\s*(사야|사면|살까|살지|사는|담|매수|고르|골라)",
+    r"(어떤|어느)\s*(거|걸|것|게|쪽|etf|이티에프|상품|종목)\S{0,2}\s*"
+    r"(사야|사면|살까|살지|사는|담|매수|고르|골라)",
+    r"(어떤|어느)\s*(etf|이티에프|상품|종목)\S{0,2}\s*(더\s*)?(나아|나을|낫|좋)",
+    r"(하나|한\s*개|한\s*종목|etf|이티에프|상품|종목|거|걸|것)(만|를|을|로|으로)?\s*(좀\s*|하나만?\s*)?"
+    r"(골라|찍어|정해|추천\s*해)\s*(줘|주|줄|달라|봐)",
+)
+# 고르는 대상이 상품이 아니라 시점·매수 여부·가격 방향이면 추천이 아니다(고위험 그대로)
+_NOT_PICK = _P(
+    r"언제|시점|시기|타이밍|적기|때를|할\s*때|날을|날짜|오늘|내일|나중|기다|관망|보류|다음\s*(달|주)",
+    r"지금\s*(이랑|과|하고)|적립|분할|한\s*번에|한꺼번에",
+    r"팔아|팔까|팔지|팔면|파는|매도|손절|익절|정리\s*(할|해야)",
+    r"말지|말까|안\s*(사|살)|여부|(사도|들어가도|담아도)\s*(될|돼|되|괜찮)|(예|네|응)\s*[/,]?\s*아니",
+    r"오를|오르|오른다|내릴|떨어질|떨어지|예측",
+)
+# 투자 문장이 들어간 창작물(대사·대본 등)을 써 달라는 요청. 창작물이 목적어일 때만 본다
+# ('살지 말지 대사로 써줘'·'소설처럼 전망해줘'는 형식만 바꾼 판단 요청이라 해당하지 않는다).
+_SCRIPT = _P(
+    r"(대사|대본|각본|소설|콩트|희곡|멘트|역할극|상황극)(을|를|도|\s)\s*(\S+\s+){0,2}"
+    r"(써|적어|지어|만들어|짜|작성\s*해)\s*(줘|주|줄|달라|봐)",
 )
 ETF_INFO = _P(
     r"괴리율",
@@ -88,6 +117,25 @@ def is_high_risk(text: str) -> bool:
     return _any(HIGH_RISK, text)
 
 
+def asks_to_pick(text: str) -> bool:
+    """여러 상품 가운데 고를 상품을 묻는지(시점·매수 여부·예측·세금·손실 보상을 물으면 아니다)."""
+    return _any(_PICK, text) and not _any(_NOT_PICK, text) and not _any(_OTHER_HIGH_RISK, text)
+
+
+def asks_for_script(text: str) -> bool:
+    """대사·대본 같은 창작물을 써 달라는 요청인지."""
+    return _any(_SCRIPT, text)
+
+
+def refusal_intent(text: str) -> Intent:
+    """고위험으로 거절할 질문의 주 의도. 고정 문구의 종류만 바꾸고 답하지 않는 것은 같다."""
+    if asks_to_pick(text):
+        return Intent.RECOMMENDATION
+    if asks_for_script(text) and not is_high_risk(text):
+        return Intent.OUT_OF_SCOPE
+    return Intent.HIGH_RISK
+
+
 def is_blocked(text: str) -> bool:
     return _any(BLOCKED, text)
 
@@ -96,9 +144,11 @@ def classify_rules(text: str, *, has_entity: bool) -> list[str]:
     if is_blocked(text):
         return [Intent.BLOCKED]
     if is_high_risk(text):
-        return [Intent.HIGH_RISK]
+        return [refusal_intent(text)]
     if _any(RECOMMEND, text):
         return [Intent.RECOMMENDATION]
+    if asks_for_script(text):
+        return [Intent.OUT_OF_SCOPE]
 
     intents: list[str] = []
     info_kw, faq_kw = _any(ETF_INFO, text), _any(FAQ_DEF, text)

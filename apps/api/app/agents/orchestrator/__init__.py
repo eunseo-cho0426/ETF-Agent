@@ -6,7 +6,14 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from app.agents.etf_info import asks_price
-from app.agents.orchestrator.rules import DISCLOSURE, classify_rules, is_blocked, is_high_risk
+from app.agents.orchestrator.rules import (
+    DISCLOSURE,
+    asks_for_script,
+    classify_rules,
+    is_blocked,
+    is_high_risk,
+    refusal_intent,
+)
 from app.agents.prompts import load_text
 from app.agents.state import AGENT_INTENTS, Intent
 from app.llm.base import ChatMessage, LLMClient, LLMError
@@ -212,6 +219,8 @@ def finalize_plan(plan: Plan, text: str) -> Plan:
       있는지 계획을 믿을 수 없으므로 예전 동작을 지킨다). 단, 계획이 범위 밖만 적었으면 그대로 둔다.
       범위 밖도 답하지 않는 고정 문구라 안전하고, ETF가 아닌 자산('비트코인 사야 할까?')은
       매수 판단 문구보다 범위 밖 안내가 맞다.
+    - 답하지 않는 질문이 고위험으로 정해지면 마지막에 주 의도를 확인한다(refusal_intent): 상품을
+      골라 달라는 질문은 추천, 창작물을 써 달라는 질문은 범위 밖 문구로 거절한다.
     """
     intents, refuse = list(plan.intents), list(plan.refuse)
     if Intent.BLOCKED in intents:
@@ -220,12 +229,15 @@ def finalize_plan(plan: Plan, text: str) -> Plan:
     risky = [r for r in REFUSABLE if r in intents or r in refuse]
     only_out_of_scope = not facts and risky == [Intent.OUT_OF_SCOPE]
     if is_high_risk(text) and Intent.HIGH_RISK not in risky and not only_out_of_scope:
-        return replace(plan, intents=[Intent.HIGH_RISK.value], refuse=[])
+        return replace(plan, intents=[refusal_intent(text).value], refuse=[])
     if facts and risky:
         return replace(plan, intents=facts, refuse=risky)
     if facts:
         return replace(plan, intents=facts, refuse=[])
-    return replace(plan, intents=finalize_intents(risky), refuse=[])
+    final = finalize_intents(risky)
+    if final == [Intent.HIGH_RISK]:
+        final = [refusal_intent(text).value]
+    return replace(plan, intents=final, refuse=[])
 
 
 async def plan(
@@ -268,7 +280,7 @@ async def plan(
         intents = classify_rules(text, has_entity=has_entity)
         # 규칙 경로는 예전처럼 배타 의도(섞인 질문 판단은 계획이 있을 때만)
         if is_high_risk(text):
-            intents = [Intent.HIGH_RISK]
+            intents = [refusal_intent(text)]
         return Plan(intents=finalize_intents([str(i) for i in intents]), source="rules")
     return _price_is_etf_info(finalize_plan(parsed, text), text, has_entity=has_entity)
 
@@ -278,7 +290,10 @@ def _price_is_etf_info(p: Plan, text: str, *, has_entity: bool) -> Plan:
 
     시세는 수집하지 않지만(범위 조정 2차) 질문 자체는 ETF 정보 질문이고, ETF 정보가
     '시세를 제공하지 않습니다' 안내를 붙인다(#35, grading.md 4-2). 공시·뉴스 낱말이 있으면 손대지 않는다.
+    대사·대본을 써 달라는 요청도 시세 질문이 아니므로 범위 밖 그대로 둔다.
     """
+    if asks_for_script(text):
+        return p
     if not has_entity or not asks_price(text) or any(r.search(text) for r in DISCLOSURE):
         return p
     oos = Intent.OUT_OF_SCOPE.value
