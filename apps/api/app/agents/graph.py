@@ -391,7 +391,7 @@ def _product_scope(state: GraphState) -> bool:
     return bool(
         state.get("entities")
         or Intent.ETF_INFO in (state.get("intents") or [])
-        or (state.get("context_tickers") and (faq.is_followup(text) or refers_to_previous(text)))
+        or (state.get("context_tickers") and (faq.is_followup(state) or refers_to_previous(text)))
     )
 
 
