@@ -5,12 +5,13 @@
 - LLM이 실패해도 DB 표·목록이 있으면 그것만으로 답한다. 근거 문서만 있는데 실패하면 '모델 응답 불가'.
 - 재생성(가드 반려) 때는 이 단계만 다시 돈다(자료 수집은 반복하지 않는다).
   표·목록만 있는 답변은 재생성 때 설명 문장 없이 표·목록만 낸다(수치 왜곡 가능성 제거).
+- 표 모드(계획의 answer_mode가 table)면 LLM을 부르지 않고 도구가 만든 값 표로 답한다(_table_only).
 - 일반 대화(로컬 전용)와 근거 없는 FAQ의 일반 지식 답변도 여기서 만든다.
 """
 
 from dataclasses import dataclass, field
 
-from app.agents import faq, general
+from app.agents import etf_info, faq, general
 from app.agents.common import history_text, prior_answers, retry_note
 from app.agents.prompts import load_text, load_yaml
 from app.agents.state import (
@@ -160,6 +161,15 @@ async def _no_evidence(state: GraphState, deps: AgentDeps, *, generated: bool = 
     return Composed(body=faq.NO_ANSWER, generated=generated)
 
 
+def _table_only(state: GraphState, found: list[AgentResult]) -> bool:
+    """표 모드: 값 표(etf_info·etf_search)가 있고 그것만으로 답이 될 때.
+
+    근거 문서도 찾았으면(개념을 함께 묻는 질문, 빠진 항목을 문서로 채운 재계획) 표로는 그 부분에
+    답할 수 없어 설명 문장을 쓴다.
+    """
+    return state.get("answer_mode") == "table" and {r.agent for r in found} == {etf_info.NAME}
+
+
 async def synthesize(state: GraphState, deps: AgentDeps) -> Composed:
     intents = state.get("intents") or []
     if intents == [Intent.GENERAL]:
@@ -196,9 +206,13 @@ async def synthesize(state: GraphState, deps: AgentDeps) -> Composed:
             number_evidence=NumberEvidence(db=notices),
         )
 
-    # 재생성 때 표·목록만 있는 답변은 설명 문장 없이 낸다
+    # 표 모드이거나, 재생성 때 표·목록만 있는 답변은 설명 문장 없이 낸다
     prose = ""
-    if (docs or not state.get("retry_feedback")) and not all(r.skip_prose for r in found):
+    if (
+        (docs or not state.get("retry_feedback"))
+        and not all(r.skip_prose for r in found)
+        and not _table_only(state, found)
+    ):
         try:
             prose = await _write(state, deps, found, docs=docs)
         except LLMError as e:

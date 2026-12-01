@@ -22,6 +22,7 @@ const INTENTS = [
   'out_of_scope',
   'blocked',
   'pii',
+  'clarify',
 ]
 const VERDICTS = [
   '',

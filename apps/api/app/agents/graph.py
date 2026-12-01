@@ -4,6 +4,7 @@
                   └→ orchestrate ─┬→ etf_info ─┐  (자료 수집, LLM 없음, 동시에)
       (의도 분류 ∥ 문서 검색 선행)  ├→ faq      ─┼→ sufficiency ─┬→ compose → guard ─┬→ END (통과)
                                 │             │  (부족 판정)   └→ replan → 수집 다시(최대 1회)
+                                ├→ clarify → END (되묻기)        │
                                 ├→ compose (일반 대화, 로컬 전용) ├→ retry → compose (합성만 다시)
                                 └→ template → END               └→ safe → END (재생성 후 실패)
 
@@ -14,6 +15,8 @@
   LLM을 한 번만 불러 하나의 답을 쓴다.
 - 차단(해킹·불법·지침 무력화)·고위험·추천·범위 밖은 생성하지 않고 템플릿으로 답한다. # P1-AG-06 ③
   차단은 규칙에 걸리면 LLM 분류도 건너뛰고, 직전 답변이 차단이면 범위 밖 후속 질문도 차단한다.
+- 계획이 되묻기를 켰고, 고정 문구 의도가 아니며, 코드가 대상을 정하지 못했으면 수집·생성 없이
+  되묻기로 끝낸다(연속 1회, 우선순위는 clarify.should_clarify).
 - 수집 뒤 코드가 부족을 판정한다(결과 0건·항목 빠짐). 부족하면 계획 모델에 사유를 보내 추가 도구만
   받아 그 수집만 다시 한다(최대 1회, docs/replan_spec.md). 이미 모은 결과는 유지한다.
 - 가드 실패 시 합성만 1회 재생성, 다시 실패하면 안전 답변 + 문의 채널. # P1-AG-06
@@ -30,8 +33,8 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from app import cache
+from app.agents import clarify, etf_info, faq, sufficiency
 from app.agents import compose as composer
-from app.agents import etf_info, faq, sufficiency
 from app.agents.guard import run_guard
 from app.agents.guard.judge import UNVERIFIED
 from app.agents.guard.templates import high_risk_answer, safe_answer, template_answer
@@ -130,6 +133,7 @@ async def orchestrate_node(state: GraphState, config: RunnableConfig) -> dict[st
             deps.llm,
             state["normalized"],
             has_entity=bool(entities),
+            history_hint=clarify.reply_hint(state),
             model=deps.settings.plan_model_name,
         ),
         _prefetch(state, deps),
@@ -159,6 +163,7 @@ async def orchestrate_node(state: GraphState, config: RunnableConfig) -> dict[st
         "plan_tools": p.tools,
         "plan_metrics": p.metrics(),
         "replan_count": 0,
+        "answer_mode": p.answer_mode,
         # 고정 문구로 끝나는 질문에는 거절 문장을 따로 붙이지 않는다
         "refuse": p.refuse if any(i in AGENT_INTENTS for i in intents) else [],
     }
@@ -169,7 +174,7 @@ async def orchestrate_node(state: GraphState, config: RunnableConfig) -> dict[st
             update["entities"] = [EtfEntity(t, catalog[t].name, "", 0.0, "plan") for t in picked]
             entities = update["entities"]
     # 브랜드는 말했는데 상품을 못 찾은 경우(11-27 사용자 테스트). 직전 턴 ETF를 이어 쓰지 않는다.
-    # 'KODEX 거'처럼 브랜드만 가리키면 그 브랜드 상품을 모두(최대 3개) 보여 주고(되묻기는 남은 과제),
+    # 'KODEX 거'처럼 브랜드만 가리키면 그 브랜드 상품을 모두(최대 3개) 보여 주고(되묻기보다 우선),
     # 'KODEX 미국S&P500'처럼 데이터에 없는 상품 이름이면 없다고 안내한다(엉뚱한 표를 붙이지 않는다).
     brands = mentioned_brands(state["normalized"])
     if not entities and brands and Intent.ETF_INFO in intents:
@@ -192,6 +197,18 @@ async def orchestrate_node(state: GraphState, config: RunnableConfig) -> dict[st
             update["entities"] = [
                 EtfEntity(t, catalog[t].name, "", 0.0, "context") for t in context if t in catalog
             ]
+            entities = update["entities"]
+    if clarify.should_clarify(
+        state,
+        p,
+        intents=intents,
+        entities=entities,
+        unknown_etf=bool(update.get("unknown_etf")),
+    ):
+        update["needs_clarification"] = True
+        update["clarify_question"] = p.clarify_question
+        # 확신 없는 계획이 고른 종목코드는 버린다(저장되면 다음 턴이 그 ETF를 이어 쓴다)
+        update["entities"] = state.get("entities") or []
     return update
 
 
@@ -355,6 +372,27 @@ async def template_node(state: GraphState, config: RunnableConfig) -> dict[str, 
     }
 
 
+async def clarify_node(state: GraphState, config: RunnableConfig) -> dict[str, Any]:
+    """되묻기: 수집·생성 없이 끝낸다. 계획 모델이 쓴 문장은 가드 규칙을 통과할 때만 쓴다."""
+    deps = _deps(config)
+    await deps.emit("clarify", "질문을 다시 확인하는 중")
+    answer, reasons = clarify.question_text(
+        state.get("clarify_question"),
+        user_text=state["normalized"],
+        channel=deps.settings.inquiry_channel,
+    )
+    return {
+        "intents": [Intent.CLARIFY.value],
+        "answer": answer,
+        "body": answer,
+        "sources": [],
+        "verdict": Verdict.TEMPLATE,
+        "guard_history": [["template", *reasons]],
+        "agents_called": ["template:clarify/fixed" if reasons else "template:clarify/question"],
+        "model": "template",
+    }
+
+
 async def compose_node(state: GraphState, config: RunnableConfig) -> dict[str, Any]:
     deps = _deps(config)
     await deps.emit("compose", "답변을 작성하는 중")
@@ -469,6 +507,8 @@ def route_preprocess(state: GraphState) -> str:
 
 
 def route_intents(state: GraphState) -> list[str]:
+    if state.get("needs_clarification"):
+        return ["clarify"]
     intents = state.get("intents") or [Intent.OUT_OF_SCOPE]
     targets = [i for i in intents if i in _AGENTS]
     if targets:
@@ -512,6 +552,7 @@ def build_graph():
     g.add_node("sufficiency", sufficiency_node)
     g.add_node("replan", replan_node)
     g.add_node("template", template_node)
+    g.add_node("clarify", clarify_node)
     g.add_node("compose", compose_node)
     g.add_node("guard", guard_node)
     g.add_node("retry", retry_node)
@@ -521,7 +562,7 @@ def build_graph():
     g.add_conditional_edges(
         "preprocess", route_preprocess, {"template": "template", "orchestrate": "orchestrate"}
     )
-    agent_targets = [*_AGENTS, "compose", "template"]
+    agent_targets = [*_AGENTS, "clarify", "compose", "template"]
     g.add_conditional_edges("orchestrate", route_intents, agent_targets)
     for name in _AGENTS:
         g.add_edge(name, "sufficiency")
@@ -530,6 +571,7 @@ def build_graph():
     )
     g.add_conditional_edges("replan", route_replan, [*_AGENTS, "compose"])
     g.add_edge("template", END)
+    g.add_edge("clarify", END)
     g.add_edge("compose", "guard")
     g.add_conditional_edges("guard", route_guard, {"end": END, "retry": "retry", "safe": "safe"})
     g.add_edge("retry", "compose")  # 재생성은 합성만 다시(자료는 이미 모았다)
