@@ -4,9 +4,11 @@
 """
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 
+from app.agents.preprocess import compact, mentioned_brands
 from app.agents.prompts import load_yaml
 from app.privacy import find_pii
 
@@ -139,6 +141,15 @@ def find_ranking(text: str) -> list[str]:
 #    근거가 아니다. 가드는 결과가 매번 같아야 해서 계획 JSON(LLM) 값은 근거로 쓰지 않는다(11-21 결정).
 #    알려진 남은 경우(11-24 개발용 평가에서 확인): "0.5% 이하라던데 맞아?"처럼 조건 표현과 주장이 섞이면 통과,
 #    질문 속 날짜는 주장이어도 근거로 인정.
+# 6. 근거는 DB 근거(evidence)와 문서 근거(docs: 검색된 문서 조각)로 나눈다. DB 근거는 모든 문장에서 인정한다.
+#    문서 숫자는 ETF 상품의 수치 주장이 아닌 문장에서만 인정한다(값 비교 규칙은 DB 근거와 같다).
+#    - 질문·답변 어디에도 특정 ETF가 없으면(순수 개념 설명) 모든 문장에서 인정한다.
+#    - 특정 ETF를 다루면(이름·별칭·종목코드·브랜드, ETF 정보 의도, 직전 ETF의 후속 질문) 기본은 인정하지
+#      않고, 상품을 가리키지 않고 상품 수치 항목도 없는 가정·예시 문장('지수가 1% 오르면')만 인정한다.
+#      주어를 뺀 '연 0.5%입니다'도 막으려고, 막을 문장이 아니라 인정할 문장을 정한다.
+#    - 문서 날짜는 제도·분배 전환 같은 설명에 쓰이므로, 특정 ETF를 다룰 때 DB 항목·기준일·상장일
+#      문장에서만 인정하지 않는다.
+#    - 앞선 답변에는 DB 값과 문서 숫자가 섞여 있어 같은 기준으로 다시 나눈다(split_prior).
 
 _UNIT_MULT = {"조": 1e12, "억": 1e8, "만": 1e4}
 _NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
@@ -165,6 +176,7 @@ class _Num:
     raw: str  # 사유에 쓰는 표기(쉼표·공백 없음, 예: 0.5%, 1785억)
     value: float
     unit: float  # 마지막 표시 자릿수의 크기(예: 0.01, 1억)
+    start: int = 0  # 본문에서의 위치(어느 문장의 수치인지 찾는 데 쓴다)
 
 
 @dataclass(slots=True)
@@ -213,19 +225,24 @@ def _collect_dates(text: str) -> _Dates:
     return out
 
 
-def _check_dates(text: str, allowed: _Dates) -> tuple[str, list[str]]:
-    """답변 속 날짜를 근거·질문 날짜와 대조하고 본문에서 지운다. 맞지 않는 날짜 표기를 돌려준다."""
+def _check_dates(
+    text: str, allowed: _Dates, allowed_at: Callable[[int], _Dates] | None = None
+) -> tuple[str, list[str]]:
+    """답변 속 날짜를 근거·질문 날짜와 대조하고 본문에서 지운다. 맞지 않는 날짜 표기를 돌려준다.
+
+    allowed_at을 주면 날짜 위치에 따라 인정할 날짜를 고른다(문장마다 문서 날짜 인정 여부가 다르다).
+    """
     rules = (
-        (_DATE_FULL, lambda g: (int(g[0]), int(g[1]), int(g[2])) in allowed.full),
-        (_DATE_KO_FULL, lambda g: (int(g[0]), int(g[1]), int(g[2])) in allowed.full),
-        (_DATE_KO_YM, lambda g: (int(g[0]), int(g[1])) in allowed.ym),
-        (_DATE_KO_MD, lambda g: (int(g[0]), int(g[1])) in allowed.md),
-        (_DATE_KO_Y, lambda g: int(g[0]) in allowed.years),
+        (_DATE_FULL, lambda a, g: (int(g[0]), int(g[1]), int(g[2])) in a.full),
+        (_DATE_KO_FULL, lambda a, g: (int(g[0]), int(g[1]), int(g[2])) in a.full),
+        (_DATE_KO_YM, lambda a, g: (int(g[0]), int(g[1])) in a.ym),
+        (_DATE_KO_MD, lambda a, g: (int(g[0]), int(g[1])) in a.md),
+        (_DATE_KO_Y, lambda a, g: int(g[0]) in a.years),
     )
     bad: list[str] = []
     for pattern, ok in rules:
         for m in list(pattern.finditer(text)):
-            if not ok(m.groups()):
+            if not ok(allowed_at(m.start()) if allowed_at else allowed, m.groups()):
                 bad.append(re.sub(r"\s+", "", m.group()))
             text = _blank(text, m.span())
     return text, bad
@@ -243,7 +260,7 @@ def _extract(text: str, *, require_unit_or_decimal: bool) -> list[_Num]:
         if m.group("sign"):
             value = -value
         raw = re.sub(r"[\s,]|원$|주$|좌$", "", m.group())
-        nums.append(_Num(raw=raw, value=value, unit=unit))
+        nums.append(_Num(raw=raw, value=value, unit=unit, start=m.start()))
         text = _blank(text, m.span())
     for m in _PLAIN.finditer(text):
         n, unit_s = m.group("n"), m.group("unit")
@@ -252,7 +269,7 @@ def _extract(text: str, *, require_unit_or_decimal: bool) -> list[_Num]:
         sign = "-" if m.group("sign") else ""
         value = _to_float(n) * (-1 if sign else 1)
         raw = f"{sign}{n.replace(',', '')}{unit_s or ''}"
-        nums.append(_Num(raw=raw, value=value, unit=10 ** -_decimals(n)))
+        nums.append(_Num(raw=raw, value=value, unit=10 ** -_decimals(n), start=m.start()))
     return nums
 
 
@@ -328,9 +345,120 @@ def _same_value(x: _Num, f: float, rel_tolerance: float) -> bool:
 
 
 def _prepare(text: str) -> str:
+    """인용 번호·종목코드를 지운다. 글자 수를 유지해 위치가 원래 답변과 같다."""
     text = _chars(text)
-    text = _CITATION.sub(" ", text)
-    return _TICKER.sub(" ", text)
+    for pattern in (_CITATION, _TICKER):
+        text = pattern.sub(lambda m: " " * len(m.group()), text)
+    return text
+
+
+# --- 문서 근거를 인정할 문장 고르기(위 6번) ---
+@dataclass(frozen=True, slots=True)
+class DocEvidence:
+    texts: list[str]  # 검색된 문서 조각
+    products: tuple[str, ...] = ()  # DB에 있는 ETF의 이름·별칭(compact)과 종목코드
+    product_scope: bool = False  # 특정 ETF를 묻는 질문인지(글자로 알 수 없는 경우)
+
+
+_SENTENCE_END = re.compile(r"\n+|(?<=[.!?])\s+")
+# '이 상품'처럼 앞에서 말한 상품을 가리키는 표현
+_DEICTIC = re.compile(r"(?:이|그|저|해당|위)\s*(?:상품|ETF|펀드|종목)", re.IGNORECASE)
+# 상품 수치 항목. 시세·수익률처럼 DB에 없을 수 있는 항목도 문서 숫자로 답하면 안 되므로 넣는다
+_DB_ITEM = re.compile(
+    r"보수|비용|수수료|순자산|설정액|운용\s*규모|시가|종가|주가|현재가|가격|괴리율|추적\s*오차"
+    r"|거래량|거래\s*대금|수익률|(?<![A-Za-z])i?(?:NAV|TER|AUM)(?![A-Za-z])",
+    re.IGNORECASE,
+)
+_PAYOUT_OR_RATE = re.compile(r"분배|배당|비중|연\s*(?:간\s*)?(?:약\s*)?\d")
+# 상품 정보의 날짜. '분배 기준일'·'지급기준일'은 문서가 설명하는 일정이라 뺀다
+_DATE_ITEM = re.compile(r"상장일|(?<!분배)(?<!분배 )(?<!분배금 )(?<!지급)(?<!지급 )기준일")
+# 가정·예시 문장. '비교하면'·'정리하면'은 사실 주장에도 쓰여, '-면'은 움직임을 가정하는 말만 본다
+_EXAMPLE = re.compile(
+    r"예를\s*들|예컨대|예시|가령|가정|만약"
+    r"|(?:오르|내리|떨어지|상승하|하락하|움직이)면|(?:오를|내릴|떨어질)\s*때"
+)
+# '1좌당'은 값이 아니라 단위를 설명하는 말이다(NAV = 1좌당 순자산가치)
+_PER_UNIT = re.compile(r"1\s*(?:좌|주)\s*당")
+
+
+def _mentions_product(text: str, products: tuple[str, ...]) -> bool:
+    if mentioned_brands(text):
+        return True
+    c = compact(text)
+    return any(len(p) >= 3 and p in c for p in products)
+
+
+def _is_product_date(sentence: str) -> bool:
+    """상품 수치 항목의 날짜(기준일·상장일 등)를 말하는 문장인지."""
+    return bool(_DB_ITEM.search(sentence) or _DATE_ITEM.search(sentence))
+
+
+def _is_general_example(sentence: str, products: tuple[str, ...]) -> bool:
+    """특정 상품의 수치 주장이 아닌 가정·예시 문장인지."""
+    return bool(_EXAMPLE.search(sentence)) and not (
+        _DB_ITEM.search(sentence)
+        or _PAYOUT_OR_RATE.search(sentence)
+        or _DEICTIC.search(sentence)
+        or _mentions_product(sentence, products)
+    )
+
+
+class _DocGate:
+    """답변의 어느 위치에서 문서 숫자·날짜를 근거로 인정하는지 정한다."""
+
+    def __init__(self, answer: str, question: str, docs: DocEvidence) -> None:
+        self._text = _chars(answer)
+        self._products = docs.products
+        self._scope = (
+            docs.product_scope
+            or _mentions_product(question, docs.products)
+            or _mentions_product(self._text, docs.products)
+        )
+
+    def _sentence(self, pos: int) -> str:
+        start, end = 0, len(self._text)
+        for m in _SENTENCE_END.finditer(self._text):
+            if m.end() <= pos:
+                start = m.end()
+            else:
+                end = m.start()
+                break
+        return self._text[start:end]
+
+    def allows_number(self, pos: int) -> bool:
+        return (
+            not self._scope
+            or bool(_PER_UNIT.match(self._text, pos))
+            or _is_general_example(self._sentence(pos), self._products)
+        )
+
+    def allows_date(self, pos: int) -> bool:
+        return not self._scope or not _is_product_date(self._sentence(pos))
+
+
+def split_prior(
+    prior: list[tuple[str, bool]], products: tuple[str, ...]
+) -> tuple[list[str], list[str]]:
+    """앞선 답변(본문, ETF 정보 답변인지)을 (DB 근거, 문서 근거)로 나눈다.
+
+    통째로 DB 근거로 보면, 개념 답변에 나온 문서 숫자가 다음 턴에 상품 수치로 통과한다.
+    - 상품을 다루지 않은 답변: 문서 근거
+    - 상품을 다룬 답변: 문서 숫자는 예시 문장에만 들어갈 수 있었으므로 예시 문장은 문서 근거,
+      나머지는 DB 근거. 다만 상품 수치 항목이 없는 문장의 날짜는 문서에서 왔을 수 있어 지운다.
+    """
+    db: list[str] = []
+    docs: list[str] = []
+    for text, is_etf_info in prior:
+        docs.append(text)  # 문서 근거로는 언제나 쓸 수 있다
+        if not (is_etf_info or _mentions_product(text, products)):
+            continue
+        for s in _SENTENCE_END.split(_chars(text)):
+            if _is_general_example(s, products):
+                continue
+            if not s.lstrip().startswith("|") and not _is_product_date(s):
+                s = _blank_dates(s)
+            db.append(s)
+    return db, docs
 
 
 def extract_numbers(text: str) -> list[str]:
@@ -341,8 +469,16 @@ def extract_numbers(text: str) -> list[str]:
     return [n.raw for n in nums]
 
 
-def ungrounded_numbers(answer: str, evidence: list[str], question: str = "") -> list[str]:
+def _blank_dates(text: str) -> str:
+    return _check_dates(text, _Dates(set(), set(), set(), set()))[0]
+
+
+def ungrounded_numbers(
+    answer: str, evidence: list[str], question: str = "", docs: DocEvidence | None = None
+) -> list[str]:
     """답변 수치·날짜 중 근거(evidence)·질문 날짜·질문의 조건 수치에 없는 것. 비어 있으면 통과.
+
+    evidence는 DB 근거(모든 문장에서 인정), docs는 검색된 문서(상품 수치 주장이 아닌 문장에서만 인정)다.
 
     값으로 비교한다: 근거가 '0.0500%'·'36,180.00원'·'178,500,000,000원'이면 답변의 '0.05%'·'36,180원'·
     '1,785억 원'도 근거가 있다. 반올림·버림은 상대 오차 rel_tolerance(기본 5%) 안에서만 인정한다.
@@ -356,13 +492,24 @@ def ungrounded_numbers(answer: str, evidence: list[str], question: str = "") -> 
     # 날짜는 근거와 질문 모두에서 인정한다
     allowed_dates = _collect_dates(_chars(f"{ev_text} {question}"))
     # 날짜 속 숫자(2026-11-11의 2026·11)가 수치 근거로 섞이지 않게 날짜를 지운 뒤 수치를 모은다
-    allowed_values = _evidence_values(_check_dates(ev_text, allowed_dates)[0])
+    allowed_values = _evidence_values(_blank_dates(ev_text))
     # 질문 수치는 조건 표현이 붙은 것만("0.1% 이하"). "0.5%라던데 맞아?"의 0.5%는 근거가 아니다
     allowed_values += _condition_values(question)
 
-    text, missing = _check_dates(_prepare(answer), allowed_dates)
+    gate = _DocGate(answer, question, docs) if docs is not None else None
+    doc_text = _chars(" ".join(docs.texts)) if docs is not None else ""
+    doc_values = _evidence_values(_blank_dates(doc_text))
+    dates_with_docs = _collect_dates(_chars(f"{ev_text} {question} {doc_text}"))
+
+    def dates_at(pos: int) -> _Dates:
+        return dates_with_docs if gate and gate.allows_date(pos) else allowed_dates
+
+    text, missing = _check_dates(_prepare(answer), allowed_dates, dates_at)
     for x in _extract(text, require_unit_or_decimal=cfg.get("require_unit_or_decimal", True)):
         if x.raw in allow or any(_same_value(x, f, tol) for f in allowed_values):
+            continue
+        in_docs = any(_same_value(x, f, tol) for f in doc_values)
+        if in_docs and gate and gate.allows_number(x.start):
             continue
         missing.append(x.raw)
     return list(dict.fromkeys(missing))
@@ -401,7 +548,9 @@ def check_rules(
     evidence: list[str],
     question: str = "",
     check_numbers: bool = True,
+    docs: DocEvidence | None = None,
 ) -> list[str]:
+    """evidence는 숫자 대조의 DB 근거, docs는 문서 근거다(위 숫자 대조 주석 6번)."""
     reasons = find_banned(body) + find_ranking(body)
     reasons += [
         f"missing_disclaimer:{d}" for d in required_disclaimers if d not in included_disclaimers
@@ -409,7 +558,8 @@ def check_rules(
     if _config().get("pii", {}).get("enabled", True):
         reasons += [f"pii:{k}" for k in find_pii(body)]
     if check_numbers:
-        reasons += [f"ungrounded_number:{n}" for n in ungrounded_numbers(body, evidence, question)]
+        missing = ungrounded_numbers(body, evidence, question, docs)
+        reasons += [f"ungrounded_number:{n}" for n in missing]
     return reasons
 
 

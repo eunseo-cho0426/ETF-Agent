@@ -1,8 +1,8 @@
 """컴플라이언스 가드 v1: ① 룰 → ② 검증 모델 → ③ 고위험 템플릿(그래프에서 분기). # P1-AG-06"""
 
 from app.agents.guard.judge import judge
-from app.agents.guard.rules import check_rules
-from app.agents.state import AgentDeps, GuardResult
+from app.agents.guard.rules import DocEvidence, check_rules, split_prior
+from app.agents.state import AgentDeps, GuardResult, NumberEvidence
 
 
 async def run_guard(
@@ -13,15 +13,24 @@ async def run_guard(
     included_disclaimers: list[str],
     required_disclaimers: list[str],
     evidence: list[str],
+    number_evidence: NumberEvidence,
+    products: tuple[str, ...] = (),
+    product_scope: bool = False,
     generated: bool,
     question: str = "",
     grounded: bool = True,
 ) -> GuardResult:
+    """evidence는 검증 모델용 전체 근거, number_evidence는 숫자 대조용(DB·문서·앞선 답변 구분).
+
+    products는 DB에 있는 ETF의 이름·별칭(compact)·종목코드, product_scope는 특정 ETF를 묻는 질문인지다.
+    """
+    prior_db, prior_docs = split_prior(number_evidence.prior, products)
     reasons = check_rules(
         body,
         included_disclaimers=included_disclaimers,
         required_disclaimers=required_disclaimers,
-        evidence=evidence,
+        evidence=number_evidence.db + prior_db,
+        docs=DocEvidence(number_evidence.docs + prior_docs, products, product_scope),
         # 질문에 나온 수치·날짜는 근거로 본다(숫자 대조)
         question=question,
         # 근거 없는 일반 대화 답변은 대조할 근거가 없어 수치 검사를 하지 않는다.

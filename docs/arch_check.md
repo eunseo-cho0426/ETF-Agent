@@ -24,7 +24,7 @@
 | 4 | 충분성 판정 | `sufficiency` → `agents/sufficiency.py` | 결과 0건(`zero_results`)·항목 빠짐(`missing_field`)만 부족으로 봄(11-22 범위 조정 3차) | 없음 |
 | 4-1 | 재계획(최대 1회) | `replan` → `agents/orchestrator` `replan` | 부족 사유를 계획 모델에 보내 추가 도구만 받고, 그 수집만 다시 함. 이미 모은 결과는 유지(D11, #47) | 계획 `gpt-6-luna` |
 | 5 | 생성 | `compose` → `agents/compose` `synthesize` | 모은 자료로 설명 문장 생성(보장은 부정문으로만 쓰라는 지시 포함, #60). 값 표는 도구가 만든 것을 그대로 붙임. 섞인 질문은 거절 문장(`prompts/templates/refusals.yaml`), 의도별 투자 고지(`prompts/guard/disclaimers.yaml`)를 **코드가** 붙임 | 생성 `gpt-6-sol` |
-| 6 | 가드 ① 규칙 | `guard` → `agents/guard/rules.py` `check_rules` | 근거 없는 숫자(숫자 대조: 단위 환산·반올림·상대 오차 5%·날짜), 금지 표현 5범주, 순위 R1~R3, 본문 개인정보, 필수 고지 누락 | 없음 |
+| 6 | 가드 ① 규칙 | `guard` → `agents/guard/rules.py` `check_rules` | 근거 없는 숫자(숫자 대조: 단위 환산·반올림·상대 오차 5%·날짜. 근거는 DB 근거와 검색 문서로 나눔. 문서 숫자는 개념 설명에서 인정하고, 특정 ETF를 다루는 답에서는 상품 수치가 아닌 가정·예시 문장에서만 인정(개인 포크에서 수정)), 금지 표현 5범주, 순위 R1~R3, 본문 개인정보, 필수 고지 누락 | 없음 |
 | 6-1 | 가드 ② 검증 모델 | `guard` → `agents/guard/judge.py` | 규칙을 통과하고 설명 문장이 있는 답만 근거 대비 판정 | 검증 `gpt-6-luna` |
 | 7 | 재작성 / 안전 답변 | `retry` → `compose`(1회) / `safe` → `prompts/templates/safe_answer.md` | 반려되면 합성만 1회 다시. 다시 반려되거나 검증 모델이 판정하지 못하면 안전 답변(고정 문구 + 문의 채널) | 재작성 때 생성 1회 |
 | 8 | 저장·기록 | `services/chat.py`, `observability/pg_tracer.py` | 대화는 개인정보 마스킹 뒤 저장, 트레이스(단계별 소요 시간)에는 질문 원문을 남기지 않음 | 없음 |
