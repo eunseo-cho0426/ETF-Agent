@@ -109,6 +109,16 @@ class AgentResult:
 
 
 @dataclass(slots=True)
+class NumberEvidence:
+    """숫자 대조에 쓰는 근거를 출처별로 나눈 것(검증 모델은 나누지 않은 evidence를 본다)."""
+
+    db: list[str] = field(default_factory=list)  # DB 표·코드가 쓴 안내 문구
+    docs: list[str] = field(default_factory=list)  # 검색된 문서 조각
+    # 앞선 답변(본문, ETF 정보 답변인지). DB 값과 문서 숫자가 섞여 있어 가드가 다시 나눈다
+    prior: list[tuple[str, bool]] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class GuardResult:
     passed: bool
     reasons: list[str] = field(default_factory=list)
@@ -166,6 +176,7 @@ class GraphState(TypedDict, total=False):
     disclaimer_ids: list[str]
     sources: list[Source]
     evidence: list[str]
+    number_evidence: NumberEvidence  # 숫자 대조용(DB·문서·앞선 답변 구분)
     generated: bool  # 답변에 LLM 생성 문장이 있는지(검증 모델 대상)
     grounded: bool  # False: 근거 없이 모델 일반 지식으로 답함
     cached: bool  # FAQ 캐시 적중

@@ -11,7 +11,7 @@
 from dataclasses import dataclass, field
 
 from app.agents import faq, general
-from app.agents.common import history_text, prior_answer_evidence, retry_note
+from app.agents.common import history_text, prior_answers, retry_note
 from app.agents.prompts import load_text, load_yaml
 from app.agents.state import (
     AGENT_INTENTS,
@@ -20,6 +20,7 @@ from app.agents.state import (
     GraphState,
     Intent,
     Level,
+    NumberEvidence,
     Source,
 )
 from app.llm.base import ChatMessage, LLMError
@@ -39,7 +40,8 @@ DATA_ONLY_MAX_TOKENS = 300
 class Composed:
     body: str = ""
     sources: list[Source] = field(default_factory=list)
-    evidence: list[str] = field(default_factory=list)
+    evidence: list[str] = field(default_factory=list)  # 검증 모델용(전체)
+    number_evidence: NumberEvidence = field(default_factory=NumberEvidence)  # 숫자 대조용
     generated: bool = False
     grounded: bool = True
     cached: bool = False
@@ -188,7 +190,11 @@ async def synthesize(state: GraphState, deps: AgentDeps) -> Composed:
     if not found:
         if intents == [Intent.FAQ]:
             return await _no_evidence(state, deps)
-        return Composed(body="\n\n".join(notices) or faq.NO_ANSWER, evidence=notices)
+        return Composed(
+            body="\n\n".join(notices) or faq.NO_ANSWER,
+            evidence=notices,
+            number_evidence=NumberEvidence(db=notices),
+        )
 
     # 재생성 때 표·목록만 있는 답변은 설명 문장 없이 낸다
     prose = ""
@@ -214,10 +220,17 @@ async def synthesize(state: GraphState, deps: AgentDeps) -> Composed:
     if (docs and not prose) or len(ok) < len(ordered):  # 근거 문서 설명을 쓰지 못했다(LLM 실패)
         parts.append(PARTIAL_NOTE)
     single_faq = intents == [Intent.FAQ]
+    prior = prior_answers(state)
     return Composed(
         body="\n\n".join(parts),
         sources=_dedupe(sources),
-        evidence=[e for r in found for e in r.evidence] + notices + prior_answer_evidence(state),
+        evidence=[e for r in found for e in r.evidence] + notices + [t for t, _ in prior],
+        # 상품 수치는 DB 값으로만 대조하도록 문서 조각을 따로 넘긴다
+        number_evidence=NumberEvidence(
+            db=[e for r in found if r.agent != faq.NAME for e in r.evidence] + notices,
+            docs=[e for r in found if r.agent == faq.NAME for e in r.evidence],
+            prior=prior,
+        ),
         generated=bool(prose),
         cache_key=faq_result.cache_key if single_faq and faq_result is not None and prose else None,
         data_disclaimers=list(dict.fromkeys(d for r in found for d in r.disclaimers)),

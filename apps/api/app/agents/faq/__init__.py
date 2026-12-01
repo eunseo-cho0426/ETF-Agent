@@ -39,6 +39,12 @@ def strip_citations(text: str) -> str:
     return _CITE_STRIP.sub("", text).strip()
 
 
+def is_followup(text: str) -> bool:
+    """짧거나 앞 대화를 가리키는 후속 질문인지(스스로 주제를 가진 짧은 뜻풀이 질문은 아니다)."""
+    short = len(text) <= _SHORT_QUERY and not _DEFINITION.search(text)
+    return short or bool(_FOLLOWUP.search(text))
+
+
 def retrieval_query(state: GraphState) -> str:
     """검색용 질의. 짧거나 앞 대화를 가리키는 후속 질문이면 직전 사용자 질문을 붙인다."""
     if kq := state.get("knowledge_query"):  # 재계획이 고른 검색어
@@ -54,9 +60,7 @@ def retrieval_query(state: GraphState) -> str:
     )
     if not prev:
         return q
-    refers_back = bool(_FOLLOWUP.search(q))
-    short = len(q) <= _SHORT_QUERY and not _DEFINITION.search(q)
-    return f"{prev[:200]} {q}" if refers_back or short else q
+    return f"{prev[:200]} {q}" if is_followup(q) else q
 
 
 def cache_key(state: GraphState) -> str | None:

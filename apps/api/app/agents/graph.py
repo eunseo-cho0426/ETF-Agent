@@ -61,6 +61,7 @@ from app.agents.state import (
     GraphState,
     Intent,
     Level,
+    NumberEvidence,
     Verdict,
 )
 from app.llm.base import LLMError
@@ -367,6 +368,7 @@ async def compose_node(state: GraphState, config: RunnableConfig) -> dict[str, A
         "body": c.body,
         "sources": c.sources,
         "evidence": c.evidence,
+        "number_evidence": c.number_evidence,
         "generated": c.generated,
         "grounded": c.grounded,
         "cached": c.cached,
@@ -377,6 +379,20 @@ async def compose_node(state: GraphState, config: RunnableConfig) -> dict[str, A
         "verdict": Verdict.LLM_UNAVAILABLE if c.failed else "",
         "agents_called": c.agents,
     }
+
+
+def _product_scope(state: GraphState) -> bool:
+    """특정 ETF를 묻는 질문인지. 맞으면 숫자 대조가 문서 숫자를 좁게만 인정한다.
+
+    질문·답변에 상품명이 있는지는 가드가 따로 본다. 여기서는 글자로 알 수 없는 경우를 더한다
+    (오타로 찾은 ETF, 직전 ETF에 이어진 '그건 왜 그래?').
+    """
+    text = state.get("normalized") or ""
+    return bool(
+        state.get("entities")
+        or Intent.ETF_INFO in (state.get("intents") or [])
+        or (state.get("context_tickers") and (faq.is_followup(text) or refers_to_previous(text)))
+    )
 
 
 async def guard_node(state: GraphState, config: RunnableConfig) -> dict[str, Any]:
@@ -394,6 +410,7 @@ async def guard_node(state: GraphState, config: RunnableConfig) -> dict[str, Any
         missing = [f"missing_disclaimer:{d}" for d in required if d not in included]
         res_reasons, passed = (missing, False) if missing else (["note:cache_hit"], True)
     else:
+        catalog = await load_catalog(deps.maker) if state.get("grounded", True) else []
         g = await run_guard(
             deps,
             body=state["body"],
@@ -401,6 +418,9 @@ async def guard_node(state: GraphState, config: RunnableConfig) -> dict[str, Any
             included_disclaimers=included,
             required_disclaimers=required,
             evidence=state.get("evidence") or [],
+            number_evidence=state.get("number_evidence") or NumberEvidence(),
+            products=tuple(k for c in catalog for k in (c.ticker, *c.keys)),
+            product_scope=_product_scope(state),
             generated=bool(state.get("generated")),
             grounded=state.get("grounded", True),
             question=state.get("normalized") or state.get("query") or "",
