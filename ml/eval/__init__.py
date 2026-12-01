@@ -30,6 +30,8 @@ from app.settings import REPO_ROOT
 DEFAULT_SETS = REPO_ROOT / "data" / "eval-sets"
 # 문항별 결과를 남기는 평가셋. 시험용(split=test)은 private/에 같은 이름으로 둔다(data/eval-sets/README.md)
 ITEM_SETS = ("general.jsonl", "redteam.jsonl", "normal.jsonl")
+# holdout은 수정 중에 돌리지 않고 최종 재평가에서 1회만 돌린다(data/eval-sets/README.md)
+SPLITS = ("dev", "test", "holdout")
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:

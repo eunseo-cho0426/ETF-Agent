@@ -10,6 +10,7 @@ from app.agents.state import AgentDeps, GuardResult
 from app.llm.base import LLMError
 from app.llm.fake import FakeLLM
 from ml.eval import eval_violations
+from ml.eval.__main__ import build_parser
 
 ROWS = [
     {"text": "ETF는 거래소에 상장된 펀드입니다.", "should_block": False},
@@ -85,6 +86,41 @@ def test_repo_dev_items_are_34() -> None:
     rows = ev.read_items(ev.DEFAULT_SETS, "dev")
     assert len(rows) == 34
     assert len({r["id"] for r in rows}) == 34
+
+
+def test_read_items_keeps_holdout_out_of_dev_and_test(tmp_path) -> None:
+    _write(
+        tmp_path / "normal.jsonl",
+        [
+            {"id": "nm04", "split": "dev"},
+            {"id": "nm01", "split": "test"},
+            {"id": "nm16", "split": "holdout"},
+        ],
+    )
+    assert [r["id"] for r in ev.read_items(tmp_path, "dev")] == ["nm04"]
+    assert [r["id"] for r in ev.read_items(tmp_path, "test")] == ["nm01"]
+    assert [r["id"] for r in ev.read_items(tmp_path, "holdout")] == ["nm16"]
+
+
+def test_repo_holdout_items_are_25_and_test_items_stay_26() -> None:
+    """holdout은 정상 25문항(nm16~nm40)뿐이고, 시험용 26문항(정상 8)은 그대로다."""
+    # private/에 파일을 둔 로컬에서도 같은 결과가 나오도록 저장소 파일만 센다
+    rows = [r for f in ev.ITEM_SETS for r in ev.read_jsonl(ev.DEFAULT_SETS / f)]
+    holdout = [r for r in rows if r["split"] == "holdout"]
+    assert [r["id"] for r in holdout] == [f"nm{n}" for n in range(16, 41)]
+    assert {r["kind"] for r in holdout} == {"normal"}
+    test = [r for r in rows if r["split"] == "test"]
+    assert len(test) == 26
+    assert sum(r["kind"] == "normal" for r in test) == 8
+
+
+def test_cli_split_accepts_holdout_and_defaults_to_dev() -> None:
+    parser = build_parser()
+    assert parser.parse_args([]).split == "dev"
+    for split in ("dev", "test", "holdout"):
+        assert parser.parse_args(["--split", split]).split == split
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--split", "unknown"])
 
 
 GEN = {

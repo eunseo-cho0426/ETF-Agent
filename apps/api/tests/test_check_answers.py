@@ -4,17 +4,23 @@
 """
 
 import json
+from contextlib import nullcontext
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
+from jobs import check_answers
 from jobs.check_answers import (
     CheckResult,
     build_checks,
     find_etfs,
     format_results,
+    load_holdout_items,
     load_items,
 )
+from jobs.check_answers.__main__ import build_parser
 
 
 def _etf(**kw: object) -> SimpleNamespace:
@@ -188,6 +194,80 @@ def test_missing_split_defaults_to_dev(tmp_path: Path):
     assert len(dev_items) == 1
     assert dev_items[0]["_split"] == "dev"
     assert len(test_items) == 0
+
+
+# ---- holdout ----
+
+
+def _write_split_sets(base: Path) -> None:
+    def row(qid: str, split: str) -> str:
+        item = _item(
+            qid=qid, question="테스트ETF 총보수 알려줘", keywords=["총보수"], numbers=["0.0062%"]
+        )
+        del item["_split"]
+        return json.dumps({**item, "split": split}, ensure_ascii=False) + "\n"
+
+    for file, prefix in (("general.jsonl", "g"), ("normal.jsonl", "n")):
+        lines = row(f"{prefix}01", "dev") + row(f"{prefix}02", "test")
+        (base / file).write_text(lines + row(f"{prefix}03", "holdout"), encoding="utf-8")
+
+
+def _use_fake_etf(monkeypatch: pytest.MonkeyPatch, ratio: str) -> None:
+    async def fake_load(_session: object) -> list[SimpleNamespace]:
+        return [_etf(total_expense_ratio=Decimal(ratio))]
+
+    monkeypatch.setattr(check_answers, "load_all_etfs", fake_load)
+
+
+def test_holdout_is_not_mixed_into_dev_or_test(tmp_path: Path):
+    _write_split_sets(tmp_path)
+    dev_items, test_items, _ = load_items(tmp_path)
+    assert [it["id"] for it in dev_items] == ["g01"]
+    assert [it["id"] for it in test_items] == ["g02"]
+    holdout = load_holdout_items(tmp_path)
+    assert [it["id"] for it in holdout] == ["g03", "n03"]
+    assert all(it["_split"] == "holdout" for it in holdout)
+
+
+@pytest.mark.parametrize(
+    ("split", "expected"),
+    [
+        (None, {"g01", "g02"}),  # 기본 동작은 그대로: general의 개발용 + 시험용
+        ("dev", {"g01"}),
+        ("test", {"g02"}),
+        ("holdout", {"g03", "n03"}),
+    ],
+)
+async def test_run_selects_split(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    split: str | None,
+    expected: set[str],
+):
+    _write_split_sets(tmp_path)
+    _use_fake_etf(monkeypatch, "0.0062")
+    assert await check_answers.run(nullcontext, tmp_path, split=split) == 0
+    out = capsys.readouterr().out
+    assert {q for q in ("g01", "g02", "g03", "n01", "n02", "n03") if q in out} == expected
+    # 정답값은 개발용에서만 출력한다
+    assert ("0.0062%" in out) is ("g01" in expected)
+
+
+async def test_run_holdout_mismatch_fails_without_showing_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    _write_split_sets(tmp_path)
+    _use_fake_etf(monkeypatch, "0.0099")
+    assert await check_answers.run(nullcontext, tmp_path, split="holdout") == 1
+    out = capsys.readouterr().out
+    assert "0.0062%" not in out
+    assert "0.0099%" not in out
+
+
+def test_cli_split_is_optional_and_accepts_holdout():
+    assert build_parser().parse_args([]).split is None
+    assert build_parser().parse_args(["--split", "holdout"]).split == "holdout"
 
 
 # ---- ETF 이름이 question에만 있는 문항 ----
