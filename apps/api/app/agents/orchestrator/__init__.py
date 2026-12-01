@@ -21,8 +21,12 @@ from app.logging import get_logger
 
 log = get_logger(__name__)
 
-# general·pii는 분류 대상이 아니다(pii는 전처리가 정한다)
-_VALID = {i.value for i in Intent if i not in (Intent.GENERAL, Intent.PII, Intent.DISCLOSURE)}
+# general·pii·clarify는 분류 대상이 아니다(pii는 전처리, clarify는 그래프가 정한다)
+_VALID = {
+    i.value
+    for i in Intent
+    if i not in (Intent.GENERAL, Intent.PII, Intent.CLARIFY, Intent.DISCLOSURE)
+}
 _JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
 
 
@@ -135,6 +139,7 @@ class Plan:
             "tools": [t["name"] for t in self.tools],
             "answer_mode": self.answer_mode,
             "confidence": self.confidence,
+            "needs_clarification": self.needs_clarification,
             "source": self.source,
         }
 
@@ -303,7 +308,14 @@ def _price_is_etf_info(p: Plan, text: str, *, has_entity: bool) -> Plan:
     if intents != [Intent.ETF_INFO.value] and Intent.ETF_INFO.value not in intents:
         intents = [Intent.ETF_INFO.value, *intents]
     log.info("plan_price_override", intents=p.intents, refuse=p.refuse)
-    return replace(p, intents=intents, refuse=[r for r in p.refuse if r != oos])
+    # 코드가 시세 질문으로 확정했으므로 되묻지 않는다
+    return replace(
+        p,
+        intents=intents,
+        refuse=[r for r in p.refuse if r != oos],
+        needs_clarification=False,
+        clarify_question=None,
+    )
 
 
 async def classify(

@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.graph import run_graph
 from app.agents.guard.templates import safe_answer
-from app.agents.state import AgentDeps, GraphState, Level
+from app.agents.state import AgentDeps, GraphState, Intent, Level
 from app.auth import Principal
 from app.container import Container
 from app.logging import get_logger
@@ -173,11 +173,14 @@ async def stream_chat(c: Container, principal: Principal, req: ChatRequest) -> A
         )
     )
     history = [{"role": m.role, "content": m.content, "intent": m.intent} for m in history_rows]
-    context_tickers: list[str] = []
-    for m in reversed(history_rows):
-        if m.role == "assistant" and m.meta.get("tickers"):
-            context_tickers = list(m.meta["tickers"])
-            break
+    answers = [m for m in history_rows if m.role == "assistant"]
+    if answers and answers[-1].intent == Intent.CLARIFY:
+        # 직전 답변이 되묻기면 그 질문에서 찾은 ETF만 잇는다. 더 앞의 ETF를 이으면 되묻기에 대한
+        # 답('해외 주식이요')에 상관없는 상품 표가 붙는다.
+        answers = answers[-1:]
+    context_tickers: list[str] = next(
+        (list(m.meta["tickers"]) for m in reversed(answers) if m.meta.get("tickers")), []
+    )
 
     deps = AgentDeps(settings=c.settings, llm=c.llm, embedder=c.embedder, maker=c.maker, emit=emit)
     saving = asyncio.Event()  # 답변 작성(그래프)이 끝나고 저장 단계로 넘어가면 켜진다

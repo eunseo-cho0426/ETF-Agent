@@ -23,6 +23,8 @@ class Intent(StrEnum):
     BLOCKED = "blocked"
     # 질문에 개인정보: 외부 호출(분류 LLM·임베딩) 전에 전처리에서 막는다. 분류 대상이 아니다.
     PII = "pii"
+    # 되묻기: 계획이 되묻기를 켰고 코드가 대상을 정하지 못했을 때. 분류 대상이 아니다(그래프가 정한다).
+    CLARIFY = "clarify"
     # 일반 대화(GENERAL_CHAT_ENABLED, 로컬 전용). 분류기가 내지 않고 오케스트레이터가 바꿔 넣는다.
     GENERAL = "general"
 
@@ -35,6 +37,7 @@ TEMPLATE_INTENTS = (
     Intent.HIGH_RISK,
     Intent.RECOMMENDATION,
     Intent.OUT_OF_SCOPE,
+    Intent.CLARIFY,
 )
 
 
@@ -48,7 +51,7 @@ class Verdict(StrEnum):
     PASS = "pass"  # noqa: S105 (판정 라벨)
     PASS_AFTER_RETRY = "pass_after_retry"  # noqa: S105
     BLOCKED = "blocked"  # 재생성 후에도 실패 → 안전 답변
-    TEMPLATE = "template"  # 고위험·추천·범위 밖 고정 답변
+    TEMPLATE = "template"  # 고위험·추천·범위 밖 고정 답변, 되묻기
     LLM_UNAVAILABLE = "llm_unavailable"  # LLM 실패, 폴백 없음 → 안전 답변
 
 
@@ -159,6 +162,9 @@ class GraphState(TypedDict, total=False):
     intent_source: str  # llm | rules
     plan: dict[str, Any]  # 계획 JSON 요약(interface.md). 질문 문장·검색어는 담지 않는다
     plan_conditions: dict[str, Any]  # 계획의 검색 조건(etf_search)
+    answer_mode: str  # 계획의 답변 방식: generate | table(설명 문장 없이 값 표만)
+    needs_clarification: bool  # 되묻기로 끝낼지(계획 값에 우선순위를 적용한 결과)
+    clarify_question: str | None  # 계획 모델이 쓴 되물을 문장(가드 규칙 검사 전)
     refuse: list[str]  # 섞인 질문에서 답하지 않을 부분(high_risk·recommendation·out_of_scope)
     plan_tools: list[dict[str, Any]]  # 1차 계획의 도구(재계획에서 같은 도구·인자를 빼는 데 쓴다)
     plan_metrics: list[str]  # 1차 계획의 etf_info 항목(부족 판정 missing_field)
