@@ -174,6 +174,8 @@ export function ChatView({
       if (ctrl.signal.aborted) return refreshConversations() // 사용자가 새 대화로 넘어갔다
       const status = (e as { status?: number })?.status
       if (status === 401) return onAuthError()
+      // 분당 상한(429): 보낸 질문을 입력창에 돌려놓아 안내한 시간 뒤 그대로 다시 보낼 수 있게 한다
+      if (status === 429) setInput((cur) => cur || question)
       patch(aKey, (m) => ({
         ...m,
         streaming: false,

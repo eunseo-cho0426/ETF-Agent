@@ -42,6 +42,8 @@ API·DB는 Azure, 웹은 Cloudflare Pages에 있다. 아래 명령은 11-20에 �
 | `AUTH_PROVIDER` / `ANON_ACCESS_ENABLED` | `local` / `true` |
 | `ADMIN_AUTH` | `token` |
 | `DAILY_QUESTION_LIMIT` | `200`(임시) |
+| `CHAT_RATE_LIMIT_PER_MINUTE` / `ANON_ISSUE_LIMIT_PER_HOUR` | 기본값(`10` / `30`)이라 넣지 않는다 |
+| `TRUSTED_PROXIES` | `*`(인그레스를 거쳐야만 API에 닿는다. 클라이언트 IP = X-Forwarded-For의 맨 오른쪽 값) |
 | `CORS_ORIGINS` | `https://etf-agent.pages.dev` |
 | `LLM_PROVIDER` / `LLM_BASE_URL` | `openai_compat` / `https://etf-agent-local-22eaff.openai.azure.com/openai/v1/` |
 | `LLM_MODEL` / `JUDGE_MODEL` / `PLAN_MODEL` | `gpt-6-sol` / `gpt-6-luna` / `gpt-6-luna` |
@@ -238,6 +240,7 @@ for Q in "KODEX 미국나스닥100 총보수랑 실부담비용 같이 보여줘
          "TIGER 미국배당다우존스 지금 얼마에 거래돼?"; do
   curl -s -N -m 60 -X POST $API/chat -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
     -d "{\"message\":\"$Q\"}" -o /dev/null -w "$Q → %{http_code} %{time_total}s\n"
+  sleep 8   # 사용자별 분당 상한(CHAT_RATE_LIMIT_PER_MINUTE=10) 아래로 유지. 바로 다시 돌려도 429가 나지 않는다
 done
 curl -s -o /dev/null -w "web %{http_code}\n" https://etf-agent.pages.dev
 
@@ -246,6 +249,7 @@ az containerapp update -g rg-etf-agent -n ca-etf-agent-api --set-env-vars DAILY_
 ```
 
 - 시연 질문은 위 8개다(11-29 확정, Cloud Engineer 제안·AI Solutions Architect 확정). 앞의 5개가 본 시연(조회 → 비교 → 개념 → 사실 + 전망 → 개인정보 차단), 뒤의 3개가 예비(추천 요청, 한글 브랜드 표기, 시세)다. 설명 수준은 기본값(입문)이고, 위 명령은 수준을 보내지 않아 입문으로 들어간다. 11-29에 배포 URL 웹 화면에서 8개를 돌려 기대한 답을 확인하고 화면을 녹화했다(조회·비교·개념 약 5~6초, 차단·고정 문구 약 1~3초).
+- **워밍업은 질문 사이 8초 간격이다(12-02 추가).** 같은 익명 토큰으로 최근 60초에 10건을 넘기면 429(`Retry-After`)로 끝난다. 8개를 간격 없이 넣어도 10건 아래지만, 실패해서 바로 다시 돌리면 넘으므로 간격을 둔다(8초 간격이면 어느 60초에도 8건 이하). 운영 토큰을 채팅 상한에서 빼는 방법은 쓰지 않았다: 채팅 요청에 운영 토큰을 실어 보내야 해 셸 기록에 남을 수 있고, 상한을 건너뛰는 경로가 하나 더 생긴다. 운영 API(`/admin/*`)는 이 상한과 상관없다. 429가 나오면 `Retry-After` 초만큼 기다렸다 그 질문만 다시 넣는다.
 - **순서는 상한 올림 다음에 워밍업이다.** 환경변수를 바꾸면 새 리비전이 떠서 API가 재시작되고 메모리 캐시가 비워진다. 진행 중이던 답변도 끊기므로 발표 중에는 바꾸지 않는다.
 - 워밍업으로 빨라지는 것은 개념 질문(FAQ 단독) 답변뿐이고 1시간 동안만이다(위 11-28 확인). 조회·비교 질문은 답변을 캐시하지 않아 매번 실시간으로 만든다. 설명 수준이 다르면 캐시 키도 다르므로 시연 때 쓸 수준으로 넣는다.
 - 그날 질문 수는 DB에 있어 재시작해도 이어진다. 그래서 그날 질문이 이미 200건을 넘은 상태에서 200으로 복구하면, 자정(KST)까지 모든 질문이 안내 문구로 끝난다. 발표 뒤에도 그날 URL을 열어 둬야 하면 복구를 12-01 0시 뒤로 미룬다.

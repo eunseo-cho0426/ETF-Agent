@@ -20,6 +20,7 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
+from fastapi import HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,6 +50,8 @@ DAILY_LIMIT_MESSAGE = (
     "오늘 받을 수 있는 질문 수를 모두 채웠습니다. 내일(한국 시간 0시 이후) 다시 이용해 주세요."
 )
 DAILY_LIMIT_VERDICT = "daily_limit"
+# 사용자(토큰)별 분당 상한의 창. 상한 건수는 settings.chat_rate_limit_per_minute
+CHAT_RATE_WINDOW_SECONDS = 60
 # 답변 한 건의 상한 시간(분류 + 답변 + 재생성 + 판정). 넘으면 안전 답변으로 끝낸다.
 ANSWER_TIMEOUT_SECONDS = 120.0
 # 응답 스트림과 분리된 답변 작업. 이벤트 루프는 약한 참조만 가지므로 여기서 붙잡아 둔다.
@@ -93,6 +96,39 @@ def _public_reasons(reasons: list[str]) -> list[str]:
 async def _profile_level(session: AsyncSession, principal: Principal) -> Level:
     user = await conv_repo.get_user(session, principal.user_id)
     return Level(user.level) if user is not None and user.level else Level.BEGINNER
+
+
+def rate_limit_message(retry_after: int) -> str:
+    return f"질문을 너무 자주 보냈습니다. {retry_after}초 뒤 다시 질문해 주세요."
+
+
+async def check_user_rate(c: Container, principal: Principal) -> None:
+    """사용자(토큰)별 분당 상한. 응답 스트림(200)을 열기 전에 확인해 넘으면 429로 끝낸다.
+
+    하루 상한 카운트·대화 저장·그래프(LLM·임베딩)보다 먼저라, 거절된 요청은 그 어느 것도 쓰지
+    않는다. 세지 못하면 하루 상한처럼 답하지 않는다(503).
+    """
+    limit = c.settings.chat_rate_limit_per_minute
+    if not limit:
+        return
+    try:
+        async with c.maker() as session:
+            retry_after = await usage_repo.hit_user_window(
+                session,
+                user_id=principal.user_id,
+                limit=limit,
+                window_seconds=CHAT_RATE_WINDOW_SECONDS,
+            )
+    except Exception as e:
+        log.exception("chat_rate_check_failed")
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, ERROR_MESSAGE) from e
+    if retry_after is not None:
+        log.info("chat_rate_limited", retry_after=retry_after)
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            rate_limit_message(retry_after),
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 async def stream_chat(c: Container, principal: Principal, req: ChatRequest) -> AsyncIterator[str]:

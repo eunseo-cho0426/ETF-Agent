@@ -66,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Admin-Token"],
+        expose_headers=["Retry-After"],  # 429 응답의 대기 시간을 웹이 읽을 수 있게
     )
     for r in (health, auth, chat, history, feedback, admin, metrics):
         app.include_router(r.router)

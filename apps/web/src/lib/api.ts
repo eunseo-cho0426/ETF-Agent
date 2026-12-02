@@ -75,6 +75,14 @@ export class ApiError extends Error {
   }
 }
 
+/** 분당 질문 상한(429)의 안내. 서버가 준 Retry-After(초)가 있으면 함께 보여 준다. */
+export function rateLimitMessage(retryAfter: string | null): string {
+  const seconds = Number(retryAfter)
+  return Number.isFinite(seconds) && seconds > 0
+    ? `질문을 너무 자주 보냈습니다. ${Math.ceil(seconds)}초 뒤 다시 질문해 주세요.`
+    : '질문을 너무 자주 보냈습니다. 잠시 뒤 다시 질문해 주세요.'
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   const token = getToken()
@@ -182,6 +190,8 @@ export async function streamChat(
   })
   if (!resp.ok || !resp.body) {
     if (resp.status === 401) clearSession()
+    if (resp.status === 429)
+      throw new ApiError(429, rateLimitMessage(resp.headers.get('Retry-After')))
     throw new ApiError(resp.status, `채팅 요청 실패 (${resp.status})`)
   }
   const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader()
