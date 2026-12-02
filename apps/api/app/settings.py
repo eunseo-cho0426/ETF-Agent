@@ -3,6 +3,7 @@
 어댑터(LLM·인증·저장소·트레이서)는 여기의 Enum 값으로만 고른다
 """
 
+import ipaddress
 import secrets
 from enum import StrEnum
 from functools import lru_cache
@@ -179,12 +180,37 @@ class Settings(BaseSettings):
     # 하루 질문 상한(D13): 서비스 전체가 하루(한국 시간)에 받는 질문 수. 0이면 끈다(로컬 기본).
     # 넘으면 LLM 호출 없이 고정 안내 문구로 끝낸다. 카운트는 DB에 있어 재시작해도 유지된다.
     daily_question_limit: int = Field(default=0, ge=0)
+    # 사용자(토큰)별 분당 질문 상한: 한 사용자가 최근 60초에 보낼 수 있는 질문 수. 0이면 끈다.
+    # 넘으면 HTTP 429 + Retry-After. 그래프(LLM·임베딩)를 부르지 않고 하루 상한에도 세지 않는다.
+    # 10건: 답변 한 건이 1~6초 걸리고 웹은 답변 중에 다음 질문을 막아, 사람이 읽고 묻는 속도로는
+    # 분당 10건에 닿기 어렵다. 발표 워밍업(8개)도 간격 없이 들어간다.
+    chat_rate_limit_per_minute: int = Field(default=10, ge=0)
+    # 익명 토큰 발급(POST /auth/anonymous) IP별 상한: 한 IP가 1시간에 받을 수 있는 토큰 수. 0이면 끈다.
+    # 브라우저는 토큰을 30일 동안 다시 쓰므로 보통 1개다. 30개: 강의실·회사·통신사 NAT처럼 여러
+    # 사람이 한 IP를 나눠 써도 막히지 않을 만큼 넉넉히 둔다. API 메모리에 세므로 복제본마다 따로 센다.
+    anon_issue_limit_per_hour: int = Field(default=30, ge=0)
+    # 클라이언트 IP를 X-Forwarded-For에서 읽을 때 믿을 프록시(IP·CIDR, 쉼표 구분).
+    # 비우면(기본) 헤더를 무시하고 접속한 주소를 쓴다. 직접 접속한 주소가 여기 있을 때만 헤더를
+    # 오른쪽부터 읽어, 믿는 프록시가 아닌 첫 주소를 클라이언트로 본다(왼쪽 값은 위조할 수 있다).
+    # "*"는 '직접 접속한 상대 1곳은 항상 프록시'라는 뜻이다(Azure Container Apps 인그레스처럼
+    # 프록시를 거치지 않고는 API에 닿을 수 없을 때만). 헤더 안의 주소는 "*"로 믿지 않는다.
+    trusted_proxies: CommaList = Field(default_factory=list)
 
-    @field_validator("cors_origins", "fallback_allowed_intents", "admin_emails", mode="before")
+    @field_validator(
+        "cors_origins", "fallback_allowed_intents", "admin_emails", "trusted_proxies", mode="before"
+    )
     @classmethod
     def _split_commas(cls, value: object) -> object:
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def _check_proxies(cls, value: list[str]) -> list[str]:
+        for item in value:
+            if item != "*":
+                ipaddress.ip_network(item, strict=False)  # 잘못된 값이면 ValueError
         return value
 
     @field_validator("database_url")

@@ -7,17 +7,22 @@
 
 from datetime import timedelta
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from app.agents.state import Level
 from app.auth import Principal
 from app.deps import ContainerDep, PrincipalDep
+from app.logging import get_logger
 from app.repositories import conversations as conv_repo
 from app.repositories.models import User
+from app.services.rate_limit import client_ip
 from app.settings import AppEnv, AuthProvider
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+log = get_logger(__name__)
+
+ANON_RATE_MESSAGE = "접속 요청이 너무 많습니다. 잠시 뒤 다시 시도해 주세요."
 
 _EMAIL = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
@@ -66,14 +71,25 @@ async def dev_login(body: DevLoginRequest, c: ContainerDep) -> TokenResponse:
 
 
 @router.post("/anonymous", response_model=TokenResponse)
-async def anonymous(c: ContainerDep) -> TokenResponse:
+async def anonymous(request: Request, c: ContainerDep) -> TokenResponse:
     """로그인 없는 접근: 브라우저마다 새 익명 사용자와 토큰(30일)을 준다. 기본은 꺼져 있다(404).
 
-    하는 일이 '새 사용자 만들기'뿐이라 요청 본문이 없다. 반복 호출 제한은 아직 없다.
+    하는 일이 '새 사용자 만들기'뿐이라 요청 본문이 없다. 반복 발급은 IP별로 1시간에
+    ANON_ISSUE_LIMIT_PER_HOUR개까지다(API 메모리에서 세고 IP는 저장하지 않는다).
     """
     s = c.settings
     if not s.anon_access_enabled or s.auth_provider is not AuthProvider.LOCAL:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
+    if s.anon_issue_limit_per_hour:
+        ip = client_ip(request, s.trusted_proxies)
+        retry_after = c.anon_issue_limiter.hit(ip, s.anon_issue_limit_per_hour)
+        if retry_after is not None:
+            log.info("anon_issue_rate_limited", retry_after=retry_after)  # IP는 남기지 않는다
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                ANON_RATE_MESSAGE,
+                headers={"Retry-After": str(retry_after)},
+            )
     async with c.maker() as session:
         user = await conv_repo.create_anonymous_user(session)
     token = c.auth.issue(

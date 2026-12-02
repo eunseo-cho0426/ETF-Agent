@@ -133,8 +133,8 @@ make down                        # 컨테이너 종료, 볼륨 유지
 | --- | --- |
 | `GET /health`, `GET /metrics` | 상태 확인과 Prometheus 메트릭(`METRICS_TOKEN` 설정 시 Bearer 토큰 필요) |
 | `POST /auth/dev-login`, `GET/PATCH /auth/me` | 로컬 로그인과 설명 수준 설정 |
-| `POST /auth/anonymous` | 로그인 없는 접근용 익명 사용자·토큰(30일) 발급. `ANON_ACCESS_ENABLED=true`일 때만 열림 |
-| `POST /chat` | 채팅 SSE (`status` → `token` → `sources` → `done`). 질문을 저장하지 못하거나 답변 작업이 예기치 않게 중단되면 `done` 없이 `error`로 끝남 |
+| `POST /auth/anonymous` | 로그인 없는 접근용 익명 사용자·토큰(30일) 발급. `ANON_ACCESS_ENABLED=true`일 때만 열림. IP별 1시간 30개(`ANON_ISSUE_LIMIT_PER_HOUR`), 넘으면 429 |
+| `POST /chat` | 채팅 SSE (`status` → `token` → `sources` → `done`). 질문을 저장하지 못하거나 답변 작업이 예기치 않게 중단되면 `done` 없이 `error`로 끝남. 사용자별 최근 60초 10건(`CHAT_RATE_LIMIT_PER_MINUTE`)을 넘으면 스트림을 열지 않고 429 + `Retry-After` |
 | `GET/DELETE /history`, `GET/DELETE /history/{id}` | 대화 조회·삭제 |
 | `POST /feedback` | 좋아요·싫어요·정정 피드백 |
 | `/admin/traces`, `/admin/feedback`, `/admin/documents`, `/admin/search` | 관리자 전용 운영 API(`ADMIN_AUTH=token`이면 `X-Admin-Token` 헤더 필요) |

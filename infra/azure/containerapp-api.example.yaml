@@ -39,6 +39,8 @@ properties:
           - {name: ADMIN_AUTH, value: token}
           - {name: ADMIN_TOKEN, secretRef: admin-token}
           - {name: DAILY_QUESTION_LIMIT, value: "200"}
+          # 인그레스(envoy)를 거쳐야만 API에 닿으므로 직접 접속한 상대 1곳을 프록시로 믿는다
+          - {name: TRUSTED_PROXIES, value: "*"}
           - {name: CORS_ORIGINS, value: "https://etf-agent.pages.dev"}
           - {name: LLM_PROVIDER, value: openai_compat}
           - {name: LLM_BASE_URL, value: "https://etf-agent-local-22eaff.openai.azure.com/openai/v1/"}

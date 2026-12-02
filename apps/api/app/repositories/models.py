@@ -231,3 +231,20 @@ class DailyQuestionCount(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class UserRateWindow(Base):
+    """사용자별 최근 질문 시각(분당 상한). 사용자마다 1행, 상한 개수까지만 둔다.
+
+    대화 기록(messages)은 사용자가 지울 수 있어(DELETE /history) 상한을 세는 데 쓰지 않는다.
+    """
+
+    __tablename__ = "user_rate_windows"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    # 창(최근 N초) 안의 질문 시각. 오래된 것부터
+    hits: Mapped[list[datetime]] = mapped_column(
+        ARRAY(DateTime(timezone=True)), server_default="{}", nullable=False
+    )
