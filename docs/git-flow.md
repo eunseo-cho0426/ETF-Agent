@@ -5,7 +5,7 @@
 ## 한눈에 보기
 
 ```
-main  ●───────────────────────●──────────►  릴리스 (v1.0, v1.1 …)   머지하면 자동 배포
+main  ●───────────────────────●──────────►  릴리스 (v1.0, v1.1 …)   배포는 수동 실행
        \                     ↗ merge commit
 dev     ●────●────●────●────●────────────►  개발 통합 (기본 브랜치)
               ↖ squash  ↖ squash
@@ -120,11 +120,12 @@ make check
 
 ## 릴리스 (평소 Cloud Engineer, 없을 때는 팀원 누구나)
 
-`main`에 머지하면 API·웹이 자동으로 배포되고 API가 재시작됩니다. 채팅방에 먼저 알리고, 평가 실행 중이 아닌지 확인한 뒤 머지합니다. Actions의 `deploy`가 초록색인지까지 봅니다.
+`main`에 머지하는 것만으로는 배포되지 않습니다. 머지한 뒤 Actions → `deploy` → Run workflow(브랜치 `main`)로 배포를 직접 실행하며, 이때 API·웹이 배포되고 API가 재시작됩니다. 채팅방에 먼저 알리고, 평가 실행 중이 아닌지 확인한 뒤 실행합니다. `deploy`가 초록색인지까지 봅니다.
 
 ```bash
 gh pr create --base main --head dev --title "release: v1.0"
 gh pr merge <PR번호> --merge
+gh workflow run deploy --ref main     # 배포는 수동 실행
 git fetch origin && git tag v1.0 origin/main && git push origin v1.0
 ```
 
