@@ -36,7 +36,12 @@ def build_llm(settings: Settings, *, model: str | None = None) -> LLMClient:
                 else settings.openai_reasoning_effort
             ),
         )
-    return LLMRouter(primary, build_fallback(settings), settings.fallback_allowed_intents)
+    return LLMRouter(
+        primary,
+        build_fallback(settings),
+        settings.fallback_allowed_intents,
+        timeout=settings.llm_timeout_seconds,
+    )
 
 
 def build_embedder(settings: Settings) -> Embedder:
@@ -51,7 +56,7 @@ def build_embedder(settings: Settings) -> Embedder:
         api_key=settings.llm_api_key.get_secret_value() if settings.llm_api_key else None,
         model=settings.embedding_model,
         dim=settings.embedding_dim,
-        timeout=settings.llm_timeout_seconds,
+        timeout=settings.embedding_timeout_seconds,
         request_dimensions=settings.embedding_request_dimensions,
     )
 

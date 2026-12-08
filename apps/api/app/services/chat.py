@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.graph import run_graph
-from app.agents.guard.templates import safe_answer
+from app.agents.guard.templates import safe_answer, template_answer
 from app.agents.state import AgentDeps, GraphState, Intent, Level
 from app.auth import Principal
 from app.container import Container
@@ -52,8 +52,10 @@ DAILY_LIMIT_MESSAGE = (
 DAILY_LIMIT_VERDICT = "daily_limit"
 # 사용자(토큰)별 분당 상한의 창. 상한 건수는 settings.chat_rate_limit_per_minute
 CHAT_RATE_WINDOW_SECONDS = 60
-# 답변 한 건의 상한 시간(분류 + 답변 + 재생성 + 판정). 넘으면 안전 답변으로 끝낸다.
-ANSWER_TIMEOUT_SECONDS = 120.0
+# 답변 한 건의 상한 시간은 settings.answer_timeout_seconds(ANSWER_TIMEOUT_SECONDS).
+# 넘으면 LLM 생성 없이 고정 문구(prompts/templates/timeout.md)로 끝낸다.
+TIMEOUT_TEMPLATE = "timeout"
+TIMEOUT_VERDICT = "timeout"
 # 응답 스트림과 분리된 답변 작업. 이벤트 루프는 약한 참조만 가지므로 여기서 붙잡아 둔다.
 _running: set[asyncio.Task[Any]] = set()
 
@@ -286,9 +288,10 @@ async def _answer(
 ) -> dict[str, Any]:
     """그래프 실행 → 답변 저장 → 트레이스. 실패·중단·시간 초과에도 답변을 저장하고 결과를 돌려준다."""
     state: GraphState | None = None
-    cancelled = False
+    cancelled = timed_out = False
+    deadline = asyncio.timeout(c.settings.answer_timeout_seconds)
     try:
-        async with asyncio.timeout(ANSWER_TIMEOUT_SECONDS):
+        async with deadline:
             state = await run_graph(
                 deps,
                 request_id=request_id,
@@ -301,8 +304,17 @@ async def _answer(
         # 클라이언트가 끊었다(또는 서버 종료). 여기서 멈추고 아래에서 중단 기록만 남긴다.
         cancelled = True
     except Exception:
-        # 질의 원문 없이 예외 종류만 남긴다(시간 초과 포함)
-        log.exception("chat_graph_failed", request_id=request_id)
+        if deadline.expired():
+            # 답변 전체 상한을 넘었다(LLM 지연·장애 등). 아래에서 "지금 답변이 어려워요" 문구로 끝낸다
+            timed_out = True
+            log.warning(
+                "chat_answer_timeout",
+                request_id=request_id,
+                seconds=c.settings.answer_timeout_seconds,
+            )
+        else:
+            # 질의 원문 없이 예외 종류만 남긴다
+            log.exception("chat_graph_failed", request_id=request_id)
     stage_timings = timer.stop()  # 그래프가 끝난 때까지(실패·중단·시간 초과 포함). 저장 시간은 뺀다
     saving.set()  # 여기부터는 취소하지 않는다(호출 측이 이 표시를 보고 판단한다)
 
@@ -310,6 +322,12 @@ async def _answer(
         answer, verdict, intents, sources = CANCELLED_ANSWER, CANCELLED_VERDICT, [], []
         reasons, agents, retrieved, model = ["note:client_disconnected"], [], [], c.llm.model
         entities: list[str] = []
+        fallback = False
+    elif timed_out:
+        answer = template_answer(TIMEOUT_TEMPLATE, c.settings.inquiry_channel)
+        verdict, intents, sources = TIMEOUT_VERDICT, [], []
+        reasons, agents, retrieved, model = ["error:answer_timeout"], [], [], c.llm.model
+        entities = []
         fallback = False
     elif state is None:
         answer, verdict, intents, sources = safe_answer(c.settings.inquiry_channel), "error", [], []

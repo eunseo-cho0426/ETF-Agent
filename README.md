@@ -39,6 +39,7 @@
   - 숫자 대조가 설명용 예시 수치와 사실 주장을 구분하지 못함
   - 개념 문서에 매수 시 증권사 수수료 설명 없음
   - 거절 문구 종류 세분화(추천·범위 밖·예측 질문에 매수 시점 문구가 나감)
+  - 운영 확장 계획·DB 지역 근거·LLM 타임아웃(멘토 피드백) → **개인 포크에서 문서화/반영(이 PR)**: [docs/ops_scaling.md](docs/ops_scaling.md)
 - 자세한 내용은 [docs/eval_results.md](docs/eval_results.md), [docs/user_test.md](docs/user_test.md)에 있습니다.
 
 ## 팀원별 역할
@@ -145,7 +146,7 @@ make down                        # 컨테이너 종료, 볼륨 유지
 
 배포 주소에서 바로 써 볼 수 있고, 로컬에서도 실행할 수 있습니다. 배포는 API는 Azure Container Apps(최소 복제본 1), 웹은 Cloudflare Pages, DB는 Azure Database for PostgreSQL flexible server(B1ms)에 둡니다([docs/decisions.md](docs/decisions.md) D9). 공개 URL은 로그인 없는 접근(`ANON_ACCESS_ENABLED=true`, `VITE_AUTH_MODE=anonymous`, `ADMIN_AUTH=token`)으로 엽니다. 하루 질문 수 상한(`DAILY_QUESTION_LIMIT`, D13)은 서비스 전체 하루 질문 수로 셉니다. 실제 로그인 수단 및 Supabase/Entra 인증, Supabase·Azure Blob 저장소, Cloudflare Access, Langfuse 어댑터는 아직 구현이 필요합니다. 구현 전인 인증·저장소를 고르면 해당 요청이 501로 응답하고, Langfuse 트레이서를 고르면 API가 기동하지 않습니다. 자세한 구성은 [Azure 안내](infra/azure/README.md)를 참고하세요.
 
-가드의 검증 모델을 호출하지 못하거나 판정 결과를 두 번 연속 해석하지 못하면 답변을 내보내지 않고 안전 답변으로 대체합니다. 캐시는 프로세스별 메모리에 있으므로 별도 프로세스의 데이터 적재나 다른 API 인스턴스에 캐시 삭제가 전파되지 않습니다. 로컬에서는 `make restart`로 해결하고, API 인스턴스를 여러 개 띄우는 배포에서는 공유 캐시(Redis 등)가 필요합니다.
+가드의 검증 모델을 호출하지 못하거나 판정 결과를 두 번 연속 해석하지 못하면 답변을 내보내지 않고 안전 답변으로 대체합니다. 캐시는 프로세스별 메모리에 있으므로 별도 프로세스의 데이터 적재나 다른 API 인스턴스에 캐시 삭제가 전파되지 않습니다. 로컬에서는 `make restart`로 해결하고, API 인스턴스를 여러 개 띄우는 배포에서는 공유 캐시(Redis 등)가 필요합니다. LLM 호출은 1건 15초, 답변 전체는 30초를 넘으면 안내 문구로 끝납니다(`LLM_TIMEOUT_SECONDS`, `ANSWER_TIMEOUT_SECONDS`). 지금 구성(복제본 1개, 예비 모델 없음, API Korea Central·DB Japan East)의 이유와 사용자가 늘면 바꿀 것(복제본 증가와 공유 저장소, 예비 공급자, 다른 지역 예비 배포, DB 지역 이전)은 [운영 확장 계획](docs/ops_scaling.md)에 있습니다.
 
 ### 실행할 때 주의할 점
 

@@ -127,7 +127,12 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-5.4-nano"
     judge_model: str | None = None  # 비우면 llm_model과 같음
     plan_model: str | None = None  # 계획(의도·도구 선택) 모델. 비우면 llm_model과 같음
-    llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    # LLM 호출 1건의 상한(초). SDK 재시도까지 포함해 LLM 라우터가 끊고, 넘으면 실패로 본다
+    # (분류는 규칙으로, 검증은 안전 답변으로 대체). 11-21 실측 최대 단계 4.8초(재작성 포함)의 약 3배
+    llm_timeout_seconds: float = Field(default=15.0, gt=0)
+    # 답변 1건 전체(분류 + 수집 + 생성 + 재작성 + 검증)의 상한(초). 넘으면 "지금 답변이 어려워요"
+    # 고정 문구(verdict=timeout)로 끝낸다. 11-21 실측 최대 9.6초의 약 3배, Container Apps 요청 상한 240초 아래
+    answer_timeout_seconds: float = Field(default=30.0, gt=0)
     llm_max_tokens: int = Field(default=1200, gt=0)  # FAQ 상세 설명 기준
     llm_temperature: float = Field(default=0.2, ge=0, le=2)
     # OpenAI API 최신 모델(gpt-5·o 계열) 호환: max_tokens 대신 max_completion_tokens, 온도 생략.
@@ -145,6 +150,9 @@ class Settings(BaseSettings):
     embedding_dim: int = Field(default=1024, gt=0)
     # true면 임베딩 요청에 dimensions=EMBEDDING_DIM을 보낸다(OpenAI text-embedding-3 축소용)
     embedding_request_dimensions: bool = True
+    # 임베딩 호출 타임아웃(초). 문서 적재 작업은 여러 조각을 한 번에 보내 LLM 호출보다 길게 둔다.
+    # 채팅 중의 질문 임베딩은 답변 전체 상한(answer_timeout_seconds)에 함께 걸린다
+    embedding_timeout_seconds: float = Field(default=60.0, gt=0)
 
     # --- LLM 폴백 (예: 자체 호스팅 vLLM 장애 시 Azure OpenAI) ---
     fallback_provider: FallbackProvider = FallbackProvider.NONE

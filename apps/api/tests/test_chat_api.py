@@ -237,14 +237,27 @@ async def test_disconnect_during_save_keeps_the_answer(
     assert trace is not None and trace.guard_verdict == "pass"
 
 
-async def test_answer_timeout_gives_safe_answer(
+async def test_answer_timeout_gives_timeout_template_fast(
     client: AsyncClient, app: FastAPI, user_headers: dict, monkeypatch
 ) -> None:
-    app.state.container.llm = SlowLLM()
-    monkeypatch.setattr(chat_service, "ANSWER_TIMEOUT_SECONDS", 0.05)
+    """답변 전체 상한(ANSWER_TIMEOUT_SECONDS)을 넘으면 LLM 생성 없이 고정 문구로 바로 끝난다."""
+    c = app.state.container
+    c.llm = SlowLLM()  # 호출마다 0.3초
+    monkeypatch.setattr(c.settings, "answer_timeout_seconds", 0.05)
+    t0 = time.perf_counter()
     events = await chat(client, user_headers, "분배금?")
-    assert events[-1][0] == "done" and events[-1][1]["guard"]["verdict"] == "error"
-    assert "문의" in answer_text(events)
+    elapsed = time.perf_counter() - t0
+    done = events[-1][1]
+    assert events[-1][0] == "done" and done["guard"]["verdict"] == chat_service.TIMEOUT_VERDICT
+    assert done["guard"]["reasons"] == ["error:answer_timeout"]
+    text = answer_text(events)
+    assert "시간이 오래 걸려" in text and "잠시 후" in text
+    assert "투자 권유가 아닙니다" in text  # 고지는 고정 문구에 들어 있다
+    assert elapsed < 0.3  # 느린 LLM 호출 1건이 끝나기도 전에 답이 나간다
+    async with get_sessionmaker()() as s:
+        trace = await s.scalar(select(Trace).where(Trace.request_id == done["request_id"]))
+    assert trace is not None and trace.guard_verdict == "timeout"
+    assert trace.guard_reasons == ["error:answer_timeout"]
 
 
 async def test_feedback_only_on_own_requests(client: AsyncClient, user_headers: dict) -> None:

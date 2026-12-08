@@ -49,6 +49,7 @@ API·DB는 Azure, 웹은 Cloudflare Pages에 있다. 아래 명령은 11-20에 �
 | `LLM_MODEL` / `JUDGE_MODEL` / `PLAN_MODEL` | `gpt-6-sol` / `gpt-6-luna` / `gpt-6-luna` |
 | `EMBEDDING_MODEL` / `EMBEDDING_DIM` / `EMBEDDING_REQUEST_DIMENSIONS` | `text-embedding-3-small` / `1024` / `true` |
 | `FALLBACK_PROVIDER` / `STORAGE_PROVIDER` / `STORAGE_LOCAL_DIR` / `TRACER` | `none` / `local` / `/data/storage` / `pg` |
+| `LLM_TIMEOUT_SECONDS` / `ANSWER_TIMEOUT_SECONDS` / `EMBEDDING_TIMEOUT_SECONDS` | 기본값(`15` / `30` / `60`)이라 넣지 않는다. 개인 포크 12-08부터의 이미지에 해당(그 전 이미지는 LLM 60초·답변 120초 고정). 넘으면 어떻게 끝나는지와 예비 모델·복제본 증가 계획은 [운영 확장 계획](../../docs/ops_scaling.md) |
 
 `LOCAL_JWT_SECRET`은 바꾸지 않는다. 바꾸면 발급된 익명 토큰이 모두 무효가 되어 사용자가 이전 대화를 잃는다.
 

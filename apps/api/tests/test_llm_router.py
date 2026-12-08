@@ -1,6 +1,8 @@
 """폴백 라우터와 공급자 SDK import 경계. 네트워크 없이 검증한다."""
 
 import ast
+import asyncio
+import time
 from pathlib import Path
 
 import pytest
@@ -77,6 +79,58 @@ async def test_router_does_not_fall_back_without_allowed_intent():
         with pytest.raises(LLMUnavailableError):
             await router.complete([ChatMessage("user", "q")], task="judge", intent=intent)
     assert fallback.calls == []
+
+
+class SlowFakeLLM(FakeLLM):
+    """응답 전에 seconds만큼 멈추는 fake(Azure OpenAI 지연·무응답 흉내)."""
+
+    def __init__(self, seconds: float, **kw) -> None:
+        super().__init__(**kw)
+        self.seconds = seconds
+
+    async def complete(self, messages, **kw):
+        await asyncio.sleep(self.seconds)
+        return await super().complete(messages, **kw)
+
+
+def test_build_llm_passes_llm_timeout_to_router():
+    s = Settings(database_url=DB_URL, llm_provider="fake", llm_timeout_seconds=7)
+    assert build_llm(s).timeout == 7
+    assert Settings(database_url=DB_URL).llm_timeout_seconds == 15  # 기본값
+    assert Settings(database_url=DB_URL).answer_timeout_seconds == 30
+
+
+async def test_router_timeout_is_unavailable_without_fallback():
+    router = LLMRouter(SlowFakeLLM(5), None, ["faq"], timeout=0.05)
+    t0 = time.perf_counter()
+    with pytest.raises(LLMUnavailableError, match="시간 초과"):
+        await router.complete([ChatMessage("user", "q")], task="answer", intent="faq")
+    assert time.perf_counter() - t0 < 1
+
+
+async def test_router_timeout_goes_to_fallback_for_allowed_intent():
+    fallback = FakeLLM(model="fallback", script={"answer": ["폴백 답변"]})
+    router = LLMRouter(SlowFakeLLM(5), fallback, ["faq"], timeout=0.05)
+    resp = await router.complete([ChatMessage("user", "q")], task="answer", intent="faq")
+    assert resp.text == "폴백 답변" and resp.fallback_used
+
+
+async def test_router_timeout_applies_to_fallback_too():
+    router = LLMRouter(SlowFakeLLM(5), SlowFakeLLM(5, model="fallback"), ["faq"], timeout=0.05)
+    t0 = time.perf_counter()
+    with pytest.raises(LLMUnavailableError):
+        await router.complete([ChatMessage("user", "q")], task="answer", intent="faq")
+    assert time.perf_counter() - t0 < 1
+
+
+async def test_slow_llm_in_graph_ends_with_safe_answer_quickly(deps: AgentDeps) -> None:
+    """모든 LLM 호출이 상한을 넘으면: 분류는 규칙으로, 검증은 판정 불가 → 안전 답변. 몇 초씩 기다리지 않는다."""
+    deps.llm = LLMRouter(SlowFakeLLM(5), None, [], timeout=0.05)
+    t0 = time.perf_counter()
+    st = await run_graph(deps, request_id="t", query="괴리율이 뭐야?")
+    assert time.perf_counter() - t0 < 2
+    assert st["verdict"] == "llm_unavailable"
+    assert "정확하고 안전한 답변을 드리기 어렵습니다" in st["answer"]
 
 
 async def test_disallowed_intent_never_reaches_fallback_in_graph(deps: AgentDeps) -> None:

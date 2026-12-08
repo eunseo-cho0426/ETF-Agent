@@ -32,6 +32,7 @@ const VERDICTS = [
   'template',
   'llm_unavailable',
   'cancelled',
+  'timeout',
   'error',
 ]
 const PAGE_SIZE = 50 // adminTraces의 limit과 같다
