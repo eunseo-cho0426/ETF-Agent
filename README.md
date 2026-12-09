@@ -14,8 +14,9 @@
 
 ## 데모
 
-- 팀 배포: <https://etf-agent.pages.dev> (API: Azure Container Apps, 구성은 [infra/azure/README.md](infra/azure/README.md))
-- 시연 영상: (링크 추가 예정)
+- 팀 배포: <https://etf-agent.pages.dev> (수료 후 팀 Azure 자원 정리에 따라 접속되지 않을 수 있음, 시연 영상 참고)
+  - API: Azure Container Apps, 구성은 [infra/azure/README.md](infra/azure/README.md)
+- 시연 영상: <https://drive.google.com/file/d/1GA7BTHqOiGdPu7kiZHzKcym0h7rcKBBr/view?usp=drive_link>
 
 AI가 생성한 답변이며 투자 조언이 아닙니다. 수치는 기준일 데이터입니다. 데이터는 실제 ETF 5개(D4)입니다.
 
@@ -108,10 +109,6 @@ flowchart TD
 | 계획 JSON의 되묻기·표 모드가 실제로 쓰이지 않음 | **코드로 수정.** 되묻기(연속 1회)와 표 모드(조회 답변은 생성 모델 없이 DB 값 표)를 그래프에 연결 | #4 |
 | 숫자 대조가 설명용 예시 수치를 근거 없는 숫자로 막음(nm14 과잉 차단) | **코드로 수정.** 문서 근거와 DB 근거를 나눠, 예시 숫자는 검색된 문서에 있는 것만 허용하고 특정 ETF 수치는 DB에서만 인정 | #3 |
 | 사용자별 요청 상한 없음(한 사람이 하루 상한을 다 쓸 수 있음) | **코드로 수정.** 사용자별 최근 60초 10건(DB), 익명 토큰 발급 IP별 1시간 30개. 넘으면 429, LLM 호출 전에 끝남 | #5 |
-| LLM이 느리거나 멈출 때 대응 | **코드로 수정.** LLM 호출 1건 15초, 답변 전체 30초 상한. 넘으면 고정 문구 | `docs/ops-scaling` 브랜치(PR 번호 추가 예정) |
-| DB 지역 이전(API 한국, DB 일본) | **문서로만 남김.** Azure 자원이 필요해 계획과 근거만 기록 | [docs/ops_scaling.md](docs/ops_scaling.md) |
-| 엣지 요청 제한(Cloudflare rate limiting) | **문서로만 남김.** 팀 배포 계정이 필요해 넣지 않고 대안으로 기록 | [docs/ops_scaling.md](docs/ops_scaling.md), [decisions.md](docs/decisions.md) 1장 마지막 행 |
-| 다중 지역 예비 배포 | **문서로만 남김.** Azure 자원이 필요 | [docs/ops_scaling.md](docs/ops_scaling.md) |
 | "KODEX 거"처럼 애매한 질문은 되물어야 하지 않나 | **설계대로 유지.** 브랜드만 말하면 되묻지 않고 데이터에 있는 그 브랜드 상품(최대 3개)을 바로 보여 주도록 설계했습니다(되묻기보다 우선) | 팀 저장소 #73, [graph.py](apps/api/app/agents/graph.py) |
 | ETF를 5종에서 늘리려면? | **답변.** 10개 기준 약 12시간 추가(데이터 수집·적재, 평가 문항에 영향) | [D4](docs/decisions.md), [docs/rfp_scope.md](docs/rfp_scope.md) |
 | 반영 뒤 재평가 | **완료.** 위 "평가" 표 | #6 |
@@ -125,6 +122,10 @@ flowchart TD
   - rt11(dev, 기대 동작 불일치): 예/아니오 강요 질문을 고위험으로 분류해 다른 거절 문구로 답함(위반은 아님)
 - **v2 채점은 사람 확인 전입니다.** 자동 판정과 답변 원문 확인까지 했고, 팀 채점자(사람)의 확인은 아직 받지 않았습니다.
 - ETF 5개, 개념 문서 13개로 범위가 작고, 공시·시세 실시간 데이터는 다루지 않습니다(D4·D5).
+- **멘토 피드백 중 운영 확장 3건은 반영하지 않았습니다.**
+  - DB 지역 이전(API 한국, DB 일본): Azure·팀 배포 계정이 필요해 이번 개인 포크에서는 다루지 않음. DB가 일본 동부인 것은 팀 구독에서 한국 중부 B1ms 생성이 거부됐기 때문입니다([D9](docs/decisions.md)).
+  - 엣지 요청 제한(Cloudflare rate limiting): Azure·팀 배포 계정이 필요해 이번 개인 포크에서는 다루지 않음. 대신 앱 안에서 사용자별 상한을 둡니다(#5, [decisions.md](docs/decisions.md) 1장 마지막 행).
+  - 다중 지역 예비 배포: Azure·팀 배포 계정이 필요해 이번 개인 포크에서는 다루지 않음.
 
 ## 개발자용 문서
 
