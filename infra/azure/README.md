@@ -9,7 +9,7 @@
 API·DB는 Azure, 웹은 Cloudflare Pages에 있다. 아래 명령은 11-20에 실제로 실행한 것이다.
 비밀 값은 Key Vault(`kv-etf-agent-b084`)에만 있고, 앱은 관리 ID로 읽는다.
 
-> 지금 배포된 이미지는 `etf-agent-api:51eecc8`(`main`, 릴리스 `v1.3.1`, #77)다(11-28 확인). 태그는 배포한 `main` 커밋의 짧은 해시이고, `main`에 머지할 때마다 자동 배포가 새 태그로 바꾼다(아래 "자동 배포"). 지금 값은 `az containerapp show -g rg-etf-agent -n ca-etf-agent-api --query "properties.template.containers[0].image"`로 본다.
+> 지금 배포된 이미지는 `etf-agent-api:51eecc8`(`main`, 릴리스 `v1.3.1`, #77)다(11-28 확인). 태그는 배포한 `main` 커밋의 짧은 해시이고, `deploy` 워크플로를 수동 실행할 때마다 새 태그로 바뀐다(아래 "배포 워크플로"). 지금 값은 `az containerapp show -g rg-etf-agent -n ca-etf-agent-api --query "properties.template.containers[0].image"`로 본다.
 
 ### 리소스
 
@@ -56,7 +56,7 @@ API·DB는 Azure, 웹은 Cloudflare Pages에 있다. 아래 명령은 11-20에 �
 
 사전 조건: `az login`, Docker(Apple Silicon은 `linux/amd64`로 빌드), 웹은 `npx wrangler login`.
 
-웹(Cloudflare Pages `etf-agent`)은 평소 `main`에 머지하면 자동으로 배포된다(아래 "자동 배포"). 배포에는 GitHub Secrets의 Cloudflare 토큰을 쓰므로, 팀원 누구나 릴리스 PR 머지나 Actions → `deploy` → Run workflow(`main`)로 배포할 수 있다. 프로젝트는 Cloud Engineer의 개인 Cloudflare 계정에 있고 계정 초대는 하지 않는다(11-24 결정). 그래서 아래 4)의 손 배포(`wrangler login`)만 Cloud Engineer가 할 수 있다.
+웹(Cloudflare Pages `etf-agent`)은 평소 `deploy` 워크플로로 배포한다(아래 "배포 워크플로"). 배포에는 GitHub Secrets의 Cloudflare 토큰을 쓰므로, 팀원 누구나 Actions → `deploy` → Run workflow(`main`)로 배포할 수 있다. 프로젝트는 Cloud Engineer의 개인 Cloudflare 계정에 있고 계정 초대는 하지 않는다(11-24 결정). 그래서 아래 4)의 손 배포(`wrangler login`)만 Cloud Engineer가 할 수 있다.
 
 ```bash
 # 1) API 이미지 빌드·푸시 (레포 루트에서). 무료 구독은 `az acr build`가 막혀 있어 로컬에서 빌드한다
@@ -89,13 +89,15 @@ npx wrangler pages deploy dist --project-name etf-agent --branch main
 - 1)~4)를 모두 실행해 확인했다(3)의 `az containerapp update --image`는 11-22에 처음 실행했다).
 - 작업의 실행 명령(인자)이 바뀌면 `az containerapp job update`에 `--args "<명령 전체>"`를 함께 준다(11-22에 문서 적재 경로를 바꿀 때 썼다).
 
-### 자동 배포 (main에 올라갈 때)
+### 배포 워크플로 (수동 실행)
 
-`dev` → `main` 릴리스 PR이 머지되면 [`deploy.yml`](../../.github/workflows/deploy.yml)이 위 절차의 1)·3)·4)를 순서대로 실행한다. 위의 손 절차는 자동 배포가 실패했을 때 쓴다.
+[`deploy.yml`](../../.github/workflows/deploy.yml)은 **수동 실행(`workflow_dispatch`)으로만** 돈다. 릴리스 PR을 `main`에 머지한 뒤 Actions → `deploy` → Run workflow(브랜치 `main`)로 실행하면 위 절차의 1)·3)·4)를 순서대로 실행한다. "웹도 배포"를 끄면 API만 바꾼다. 위의 손 절차는 워크플로가 실패했을 때 쓴다.
+
+- **이력**: 팀 기간(11-24 #43 ~ 11-28)에는 `main`에 머지하면 자동으로 배포됐다. 개인 포크에서 12-01에 자동 실행을 껐다(#1).
 
 - **순서**: API 이미지 빌드·푸시 → API 앱을 새 이미지로 → 새 리비전과 `/health` 확인 → 웹 빌드·배포. `/health`가 `ok`가 아니면 실패로 끝나고 웹은 배포하지 않는다.
 - **설정 작업은 자동으로 돌지 않는다.** 시드와 문서 삭제·재적재를 하므로, 스키마·데이터·문서가 바뀐 릴리스에서만 Actions 화면의 `deploy` → Run workflow(브랜치 `main`)에서 "설정 작업도 실행"을 켜고 돌린다. 이때는 설정 작업이 성공한 뒤에 API를 바꾼다.
-- **`dev`에 머지하는 것만으로는 배포되지 않는다.** 평가를 돌리는 중에 API가 다시 뜨지 않게 하려는 것이다. 배포가 필요하면 Cloud Engineer에게 릴리스를 요청한다.
+- **`dev`나 `main`에 머지하는 것만으로는 배포되지 않는다.** 평가를 돌리는 중에 API가 다시 뜨지 않게 하려는 것이다. 배포가 필요하면 Cloud Engineer에게 릴리스와 워크플로 실행을 요청한다.
 - **환경변수는 바꾸지 않는다.** 새 환경변수가 필요하면 `az containerapp update --set-env-vars`로 따로 넣는다.
 - **Azure 로그인**: 키 없이 로그인한다(OIDC). Entra 앱 `gh-etf-agent-deploy`가 이 저장소의 `main` 브랜치에서만 토큰을 받고, 권한은 레지스트리 `AcrPush`와 API 앱·설정 작업 `Contributor`뿐이다. Key Vault 권한은 없다. 한 번만 [`scripts/setup-cd.sh`](../../scripts/setup-cd.sh)를 실행해 만든다.
 - **GitHub Secrets**: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`(스크립트가 넣는다), `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`(Cloud Engineer가 넣는다). Cloudflare 토큰은 대시보드 → My Profile → API Tokens에서 "Cloudflare Pages: Edit" 권한만 주어 만든다.
